@@ -1,0 +1,226 @@
+# Eco-Wind: ACL testowa, tożsamość = CN certyfikatu
+
+user scada-centrala
+topic read ecowind/zone-a/+/telemetry
+topic read ecowind/zone-a/+/tinyml/anomaly_score
+topic read ecowind/zone-a/+/status
+topic read $SYS/broker/clients/#
+topic read $SYS/broker/load/#
+topic write ecowind/zone-c/scada/status
+
+user scada-backup
+topic read ecowind/zone-a/+/telemetry
+topic read ecowind/zone-a/+/tinyml/anomaly_score
+topic read ecowind/zone-a/+/status
+topic read $SYS/broker/clients/#
+topic write ecowind/zone-c/scada-backup/status
+
+user symulator-farmy
+topic write ecowind/zone-a/+/telemetry
+
+user tinyml-ota-manager
+topic write ecowind/zone-a/+/ota/model
+topic read ecowind/zone-a/+/status
+
+user dmz-reporter
+topic read ecowind/zone-c/raporty/#
+
+user esp32-turbina-01
+topic write ecowind/zone-a/turbina-01/tinyml/anomaly_score
+topic write ecowind/zone-a/turbina-01/status
+topic read ecowind/zone-a/turbina-01/ota/model
+
+user esp32-turbina-02
+topic write ecowind/zone-a/turbina-02/tinyml/anomaly_score
+topic write ecowind/zone-a/turbina-02/status
+topic read ecowind/zone-a/turbina-02/ota/model
+
+user esp32-turbina-03
+topic write ecowind/zone-a/turbina-03/tinyml/anomaly_score
+topic write ecowind/zone-a/turbina-03/status
+topic read ecowind/zone-a/turbina-03/ota/model
+
+user esp32-turbina-04
+topic write ecowind/zone-a/turbina-04/tinyml/anomaly_score
+topic write ecowind/zone-a/turbina-04/status
+topic read ecowind/zone-a/turbina-04/ota/model
+
+user esp32-turbina-05
+topic write ecowind/zone-a/turbina-05/tinyml/anomaly_score
+topic write ecowind/zone-a/turbina-05/status
+topic read ecowind/zone-a/turbina-05/ota/model
+
+user esp32-turbina-06
+topic write ecowind/zone-a/turbina-06/tinyml/anomaly_score
+topic write ecowind/zone-a/turbina-06/status
+topic read ecowind/zone-a/turbina-06/ota/model
+
+user esp32-turbina-07
+topic write ecowind/zone-a/turbina-07/tinyml/anomaly_score
+topic write ecowind/zone-a/turbina-07/status
+topic read ecowind/zone-a/turbina-07/ota/model
+
+user esp32-turbina-08
+topic write ecowind/zone-a/turbina-08/tinyml/anomaly_score
+topic write ecowind/zone-a/turbina-08/status
+topic read ecowind/zone-a/turbina-08/ota/model
+
+user esp32-turbina-09
+topic write ecowind/zone-a/turbina-09/tinyml/anomaly_score
+topic write ecowind/zone-a/turbina-09/status
+topic read ecowind/zone-a/turbina-09/ota/model
+
+user esp32-turbina-10
+topic write ecowind/zone-a/turbina-10/tinyml/anomaly_score
+topic write ecowind/zone-a/turbina-10/status
+topic read ecowind/zone-a/turbina-10/ota/model
+
+user esp32-turbina-11
+topic write ecowind/zone-a/turbina-11/tinyml/anomaly_score
+topic write ecowind/zone-a/turbina-11/status
+topic read ecowind/zone-a/turbina-11/ota/model
+
+user esp32-turbina-12
+topic write ecowind/zone-a/turbina-12/tinyml/anomaly_score
+topic write ecowind/zone-a/turbina-12/status
+topic read ecowind/zone-a/turbina-12/ota/model
+
+user esp32-turbina-13
+topic write ecowind/zone-a/turbina-13/tinyml/anomaly_score
+topic write ecowind/zone-a/turbina-13/status
+topic read ecowind/zone-a/turbina-13/ota/model
+
+user esp32-turbina-14
+topic write ecowind/zone-a/turbina-14/tinyml/anomaly_score
+topic write ecowind/zone-a/turbina-14/status
+topic read ecowind/zone-a/turbina-14/ota/model
+
+user esp32-turbina-15
+topic write ecowind/zone-a/turbina-15/tinyml/anomaly_score
+topic write ecowind/zone-a/turbina-15/status
+topic read ecowind/zone-a/turbina-15/ota/model
+
+user esp32-turbina-16
+topic write ecowind/zone-a/turbina-16/tinyml/anomaly_score
+topic write ecowind/zone-a/turbina-16/status
+topic read ecowind/zone-a/turbina-16/ota/model
+
+user esp32-turbina-17
+topic write ecowind/zone-a/turbina-17/tinyml/anomaly_score
+topic write ecowind/zone-a/turbina-17/status
+topic read ecowind/zone-a/turbina-17/ota/model
+
+user esp32-turbina-18
+topic write ecowind/zone-a/turbina-18/tinyml/anomaly_score
+topic write ecowind/zone-a/turbina-18/status
+topic read ecowind/zone-a/turbina-18/ota/model
+
+user esp32-turbina-19
+topic write ecowind/zone-a/turbina-19/tinyml/anomaly_score
+topic write ecowind/zone-a/turbina-19/status
+topic read ecowind/zone-a/turbina-19/ota/model
+
+user esp32-turbina-20
+topic write ecowind/zone-a/turbina-20/tinyml/anomaly_score
+topic write ecowind/zone-a/turbina-20/status
+topic read ecowind/zone-a/turbina-20/ota/model
+
+user esp32-turbina-21
+topic write ecowind/zone-a/turbina-21/tinyml/anomaly_score
+topic write ecowind/zone-a/turbina-21/status
+topic read ecowind/zone-a/turbina-21/ota/model
+
+user esp32-turbina-22
+topic write ecowind/zone-a/turbina-22/tinyml/anomaly_score
+topic write ecowind/zone-a/turbina-22/status
+topic read ecowind/zone-a/turbina-22/ota/model
+
+user esp32-turbina-23
+topic write ecowind/zone-a/turbina-23/tinyml/anomaly_score
+topic write ecowind/zone-a/turbina-23/status
+topic read ecowind/zone-a/turbina-23/ota/model
+
+user esp32-turbina-24
+topic write ecowind/zone-a/turbina-24/tinyml/anomaly_score
+topic write ecowind/zone-a/turbina-24/status
+topic read ecowind/zone-a/turbina-24/ota/model
+
+user esp32-turbina-25
+topic write ecowind/zone-a/turbina-25/tinyml/anomaly_score
+topic write ecowind/zone-a/turbina-25/status
+topic read ecowind/zone-a/turbina-25/ota/model
+
+user esp32-turbina-26
+topic write ecowind/zone-a/turbina-26/tinyml/anomaly_score
+topic write ecowind/zone-a/turbina-26/status
+topic read ecowind/zone-a/turbina-26/ota/model
+
+user esp32-turbina-27
+topic write ecowind/zone-a/turbina-27/tinyml/anomaly_score
+topic write ecowind/zone-a/turbina-27/status
+topic read ecowind/zone-a/turbina-27/ota/model
+
+user esp32-turbina-28
+topic write ecowind/zone-a/turbina-28/tinyml/anomaly_score
+topic write ecowind/zone-a/turbina-28/status
+topic read ecowind/zone-a/turbina-28/ota/model
+
+user esp32-turbina-29
+topic write ecowind/zone-a/turbina-29/tinyml/anomaly_score
+topic write ecowind/zone-a/turbina-29/status
+topic read ecowind/zone-a/turbina-29/ota/model
+
+user esp32-turbina-30
+topic write ecowind/zone-a/turbina-30/tinyml/anomaly_score
+topic write ecowind/zone-a/turbina-30/status
+topic read ecowind/zone-a/turbina-30/ota/model
+
+user esp32-turbina-31
+topic write ecowind/zone-a/turbina-31/tinyml/anomaly_score
+topic write ecowind/zone-a/turbina-31/status
+topic read ecowind/zone-a/turbina-31/ota/model
+
+user esp32-turbina-32
+topic write ecowind/zone-a/turbina-32/tinyml/anomaly_score
+topic write ecowind/zone-a/turbina-32/status
+topic read ecowind/zone-a/turbina-32/ota/model
+
+user esp32-turbina-33
+topic write ecowind/zone-a/turbina-33/tinyml/anomaly_score
+topic write ecowind/zone-a/turbina-33/status
+topic read ecowind/zone-a/turbina-33/ota/model
+
+user esp32-turbina-34
+topic write ecowind/zone-a/turbina-34/tinyml/anomaly_score
+topic write ecowind/zone-a/turbina-34/status
+topic read ecowind/zone-a/turbina-34/ota/model
+
+user esp32-turbina-35
+topic write ecowind/zone-a/turbina-35/tinyml/anomaly_score
+topic write ecowind/zone-a/turbina-35/status
+topic read ecowind/zone-a/turbina-35/ota/model
+
+user esp32-turbina-36
+topic write ecowind/zone-a/turbina-36/tinyml/anomaly_score
+topic write ecowind/zone-a/turbina-36/status
+topic read ecowind/zone-a/turbina-36/ota/model
+
+user esp32-turbina-37
+topic write ecowind/zone-a/turbina-37/tinyml/anomaly_score
+topic write ecowind/zone-a/turbina-37/status
+topic read ecowind/zone-a/turbina-37/ota/model
+
+user esp32-turbina-38
+topic write ecowind/zone-a/turbina-38/tinyml/anomaly_score
+topic write ecowind/zone-a/turbina-38/status
+topic read ecowind/zone-a/turbina-38/ota/model
+
+user esp32-turbina-39
+topic write ecowind/zone-a/turbina-39/tinyml/anomaly_score
+topic write ecowind/zone-a/turbina-39/status
+topic read ecowind/zone-a/turbina-39/ota/model
+
+user esp32-turbina-40
+topic write ecowind/zone-a/turbina-40/tinyml/anomaly_score
+topic write ecowind/zone-a/turbina-40/status
+topic read ecowind/zone-a/turbina-40/ota/model

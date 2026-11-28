@@ -1,0 +1,200 @@
+{
+  "status": "ok",
+  "generated_at": "2026-11-28T15:38:20.071566+00:00",
+  "scenario_id": "scenariusz_7",
+  "scenario_name": "Scenariusz 7: Farma Wiatrowa ('Eco-Wind Energy')",
+  "count": 3,
+  "data": [
+    {
+      "timestamp": "2026-11-28T15:38:20.071410+00:00",
+      "sequence_id": 7717,
+      "scenario_id": "scenariusz_7",
+      "scenario_code": "S7",
+      "company": "Eco-Wind Energy (Duże - 40 turbin wiatrowych, infrastruktura krytyczna)",
+      "device_id": "wt_01_node",
+      "device_name": "Turbina Wiatrowa WT-01 (PLC + ESP32 TinyML Wibracje)",
+      "device_type": "Wind-Edge",
+      "mqtt_topic": "ot/eco_wind/wt_01_node/telemetry",
+      "security_metadata": {
+        "encryption_ready": true,
+        "raw_zone": "OT_FIELD_ZONE",
+        "recommended_qos": 1
+      },
+      "operation_mode": "normal",
+      "is_anomaly": false,
+      "metrics": {
+        "wind_speed_m_s": 11.25,
+        "rotor_rpm": 14.59,
+        "active_power_mw": 3.405,
+        "blade_pitch_deg": 4.3,
+        "gearbox_oil_temp_c": 61.3,
+        "tinyml_quantized_int8_anomaly_score": 0.058,
+        "raw_vibration_suppressed_for_bandwidth": true,
+        "grid_breaker_status": "CLOSED_SYNCHRONIZED",
+        "cabinet_door_open": false
+      },
+      "edge_ai": {
+        "anomaly_score": 0.058,
+        "zero_trust_peer_isolation": "VERIFIED_MTLS"
+      }
+    },
+    {
+      "timestamp": "2026-11-28T15:38:20.071498+00:00",
+      "sequence_id": 7717,
+      "scenario_id": "scenariusz_7",
+      "scenario_code": "S7",
+      "company": "Eco-Wind Energy (Duże - 40 turbin wiatrowych, infrastruktura krytyczna)",
+      "device_id": "wt_04_node",
+      "device_name": "Turbina Wiatrowa WT-04 (Węzeł Brzegowy Dalekiego Zasięgu)",
+      "device_type": "Wind-Edge",
+      "mqtt_topic": "ot/eco_wind/wt_04_node/telemetry",
+      "security_metadata": {
+        "encryption_ready": true,
+        "raw_zone": "OT_FIELD_ZONE",
+        "recommended_qos": 1
+      },
+      "operation_mode": "normal",
+      "is_anomaly": false,
+      "metrics": {
+        "wind_speed_m_s": 11.01,
+        "rotor_rpm": 14.67,
+        "active_power_mw": 3.325,
+        "blade_pitch_deg": 4.1,
+        "gearbox_oil_temp_c": 60.9,
+        "tinyml_quantized_int8_anomaly_score": 0.081,
+        "raw_vibration_suppressed_for_bandwidth": true,
+        "grid_breaker_status": "CLOSED_SYNCHRONIZED",
+        "cabinet_door_open": false
+      },
+      "edge_ai": {
+        "anomaly_score": 0.081,
+        "zero_trust_peer_isolation": "VERIFIED_MTLS"
+      }
+    },
+    {
+      "timestamp": "2026-11-28T15:38:20.071538+00:00",
+      "sequence_id": 7717,
+      "scenario_id": "scenariusz_7",
+      "scenario_code": "S7",
+      "company": "Eco-Wind Energy (Duże - 40 turbin wiatrowych, infrastruktura krytyczna)",
+      "device_id": "substation_gw",
+      "device_name": "Stacja Transformatorowa (Koncentrator Radiowo-Światłowodowy)",
+      "device_type": "Substation",
+      "mqtt_topic": "ot/eco_wind/substation_gw/telemetry",
+      "security_metadata": {
+        "encryption_ready": true,
+        "raw_zone": "OT_FIELD_ZONE",
+        "recommended_qos": 1
+      },
+      "operation_mode": "normal",
+      "is_anomaly": false,
+      "metrics": {
+        "total_farm_power_mw": 133.92,
+        "radio_link_utilization_kbps": 29.0,
+        "peer_connection_attempts_min": 0,
+        "connected_turbines_online": 40
+      },
+      "edge_ai": {
+        "anomaly_score": 0.03,
+        "alert": "NONE"
+      }
+    }
+  ],
+  "devices": [
+    {
+      "timestamp": "2026-11-28T15:38:20.071410+00:00",
+      "sequence_id": 7717,
+      "scenario_id": "scenariusz_7",
+      "scenario_code": "S7",
+      "company": "Eco-Wind Energy (Duże - 40 turbin wiatrowych, infrastruktura krytyczna)",
+      "device_id": "wt_01_node",
+      "device_name": "Turbina Wiatrowa WT-01 (PLC + ESP32 TinyML Wibracje)",
+      "device_type": "Wind-Edge",
+      "mqtt_topic": "ot/eco_wind/wt_01_node/telemetry",
+      "security_metadata": {
+        "encryption_ready": true,
+        "raw_zone": "OT_FIELD_ZONE",
+        "recommended_qos": 1
+      },
+      "operation_mode": "normal",
+      "is_anomaly": false,
+      "metrics": {
+        "wind_speed_m_s": 11.25,
+        "rotor_rpm": 14.59,
+        "active_power_mw": 3.405,
+        "blade_pitch_deg": 4.3,
+        "gearbox_oil_temp_c": 61.3,
+        "tinyml_quantized_int8_anomaly_score": 0.058,
+        "raw_vibration_suppressed_for_bandwidth": true,
+        "grid_breaker_status": "CLOSED_SYNCHRONIZED",
+        "cabinet_door_open": false
+      },
+      "edge_ai": {
+        "anomaly_score": 0.058,
+        "zero_trust_peer_isolation": "VERIFIED_MTLS"
+      }
+    },
+    {
+      "timestamp": "2026-11-28T15:38:20.071498+00:00",
+      "sequence_id": 7717,
+      "scenario_id": "scenariusz_7",
+      "scenario_code": "S7",
+      "company": "Eco-Wind Energy (Duże - 40 turbin wiatrowych, infrastruktura krytyczna)",
+      "device_id": "wt_04_node",
+      "device_name": "Turbina Wiatrowa WT-04 (Węzeł Brzegowy Dalekiego Zasięgu)",
+      "device_type": "Wind-Edge",
+      "mqtt_topic": "ot/eco_wind/wt_04_node/telemetry",
+      "security_metadata": {
+        "encryption_ready": true,
+        "raw_zone": "OT_FIELD_ZONE",
+        "recommended_qos": 1
+      },
+      "operation_mode": "normal",
+      "is_anomaly": false,
+      "metrics": {
+        "wind_speed_m_s": 11.01,
+        "rotor_rpm": 14.67,
+        "active_power_mw": 3.325,
+        "blade_pitch_deg": 4.1,
+        "gearbox_oil_temp_c": 60.9,
+        "tinyml_quantized_int8_anomaly_score": 0.081,
+        "raw_vibration_suppressed_for_bandwidth": true,
+        "grid_breaker_status": "CLOSED_SYNCHRONIZED",
+        "cabinet_door_open": false
+      },
+      "edge_ai": {
+        "anomaly_score": 0.081,
+        "zero_trust_peer_isolation": "VERIFIED_MTLS"
+      }
+    },
+    {
+      "timestamp": "2026-11-28T15:38:20.071538+00:00",
+      "sequence_id": 7717,
+      "scenario_id": "scenariusz_7",
+      "scenario_code": "S7",
+      "company": "Eco-Wind Energy (Duże - 40 turbin wiatrowych, infrastruktura krytyczna)",
+      "device_id": "substation_gw",
+      "device_name": "Stacja Transformatorowa (Koncentrator Radiowo-Światłowodowy)",
+      "device_type": "Substation",
+      "mqtt_topic": "ot/eco_wind/substation_gw/telemetry",
+      "security_metadata": {
+        "encryption_ready": true,
+        "raw_zone": "OT_FIELD_ZONE",
+        "recommended_qos": 1
+      },
+      "operation_mode": "normal",
+      "is_anomaly": false,
+      "metrics": {
+        "total_farm_power_mw": 133.92,
+        "radio_link_utilization_kbps": 29.0,
+        "peer_connection_attempts_min": 0,
+        "connected_turbines_online": 40
+      },
+      "edge_ai": {
+        "anomaly_score": 0.03,
+        "alert": "NONE"
+      }
+    }
+  ],
+  "operation_mode": "normal"
+}
