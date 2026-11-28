@@ -5,12 +5,16 @@ from queue import Empty, Queue
 import threading
 import time
 
-from telemetry_api import fetch_telemetry
+from telemetry_api import fetch_telemetry, load_archived_telemetry
+from api_charts import ComparisonChart, SubstationChart
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
 
 from engine import Farm
 from mqtt_sender import MQTTConfig, MQTTTransport
+from rejestr_zdarzen.logger import zapisz_zdarzenie
+from rejestr_zdarzen.telemetria_incydentow import IncidentTelemetryManager
+from rejestr_zdarzen.pracownik_telemetrii import IncidentTelemetryWorker
 
 
 class EcoWindApp(tk.Tk):
@@ -18,14 +22,13 @@ class EcoWindApp(tk.Tk):
         super().__init__()
         self.title('Eco-Wind · symulator telemetrii farmy')
         self.geometry('1400x850')
-        self.minsize(1000, 650)
+        self.minsize(1000, 720)
         self.farm = Farm(count=40, seed=123)
         self.running = False
         self.timer = None
         self.latest = {}
         self.events = []
         self.events_dropped = 0
-        self.selected = '01'
         self.mqtt = MQTTTransport()
         self.mqtt_active = False
         self.mqtt_timer = None
@@ -33,15 +36,24 @@ class EcoWindApp(tk.Tk):
         self.mqtt_rejected = 0
         self.api_results = Queue()
         self.api_busy = False
-        self.api_records = {}
+        self.api_scheduled_pending = False
+        self.api_manual_pending = False
+        self.api_records = {item['device_id']: item for item in load_archived_telemetry()}
+        self.api_current_ids = set()
         self.api_last_time = None
         self.api_timer = None
         self.api_poll_timer = None
+        self.api_anomaly_state = {}
+        self.incident_log_error = False
+        self.telemetry_worker = IncidentTelemetryWorker(IncidentTelemetryManager())
+        self.telemetry_error = None
+        self.closing = False
         self._build()
-        self.step()  # Pierwszy komplet jest widoczny od razu po uruchomieniu.
+        self.api_refresh_table()
+        self.step()  # Przygotuj początkowy krok symulacji MQTT.
         self.poll_mqtt()
         self.api_request()
-        self.api_next = time.monotonic() + 10
+        self.api_next = time.monotonic() + 1
         self.schedule_api()
         self.poll_api()
         self.protocol('WM_DELETE_WINDOW', self.close)
@@ -59,44 +71,55 @@ class EcoWindApp(tk.Tk):
         top = ttk.Frame(self, padding=(18, 12, 18, 5))
         top.pack(fill='x')
         ttk.Label(top, text='Eco-Wind  /  symulator telemetrii', style='Title.TLabel').pack(anchor='w')
-        ttk.Label(top, text='DANE SYMULOWANE • 40 turbin • model edukacyjny, bez połączenia z urządzeniami').pack(anchor='w', pady=(2, 0))
-        self.stats = ttk.Label(top, style='Metric.TLabel')
-        self.stats.pack(anchor='w', pady=(9, 0))
+        ttk.Label(top, text='Dane z API i symulacja telemetrii dla MQTT').pack(anchor='w', pady=(2, 0))
+        self.api_anomaly_summary = tk.StringVar(value='Anomalie API: oczekiwanie na dane.')
+        self.api_anomaly_label = ttk.Label(top, textvariable=self.api_anomaly_summary,
+                                           foreground='#775500', wraplength=1250)
+        self.api_anomaly_label.pack(anchor='w', pady=(5, 0))
+        self.telemetry_status = tk.StringVar(value='')
+        ttk.Label(top, textvariable=self.telemetry_status, foreground='#a32424',
+                  wraplength=1250).pack(anchor='w')
         self.notebook = ttk.Notebook(self)
         self.notebook.pack(fill='both', expand=True, padx=18, pady=(6, 12))
-        farm_page = ttk.Frame(self.notebook, padding=10)
-        manual_page = ttk.Frame(self.notebook, padding=10)
-        mqtt_page = ttk.Frame(self.notebook, padding=10)
-        self.notebook.add(farm_page, text='Telemetria farmy')
-        self.notebook.add(manual_page, text='Ręczna zmiana danych')
-        self.notebook.add(mqtt_page, text='Połączenie MQTT')
         api_page = ttk.Frame(self.notebook, padding=10)
+        mqtt_page = ttk.Frame(self.notebook, padding=10)
         self.notebook.add(api_page, text='Telemetria API')
+        self.notebook.add(mqtt_page, text='Połączenie MQTT')
         self._api_page(api_page)
-        self._farm_page(farm_page)
-        self._manual_page(manual_page)
+        self.api_charts.seed_devices(self.api_records.values())
+        self.substation_chart.seed_devices(self.api_records.values())
         self._mqtt_page(mqtt_page)
 
     def _api_page(self, page):
         toolbar = ttk.Frame(page)
         toolbar.pack(fill='x', pady=(0, 8))
         ttk.Button(toolbar, text='Odśwież', command=self.api_request).pack(side='left')
-        self.api_status = tk.StringVar(value='Pobieranie danych…')
+        self.api_status = tk.StringVar(value='Dane archiwalne • oczekiwanie na odpowiedź serwera' if self.api_records else 'Brak danych • oczekiwanie na odpowiedź serwera')
         ttk.Label(toolbar, textvariable=self.api_status, wraplength=1050).pack(side='left', padx=12)
         split = ttk.Panedwindow(page, orient='horizontal')
         split.pack(fill='both', expand=True)
         left, right = ttk.Frame(split), ttk.Frame(split)
         split.add(left, weight=3)
         split.add(right, weight=2)
-        self.api_table = ttk.Treeview(left, columns=('name', 'mode', 'anomaly', 'timestamp'), show='headings', selectmode='browse')
-        for key, title, width in [('name', 'Urządzenie', 280), ('mode', 'Tryb pracy', 110), ('anomaly', 'Anomalia', 90), ('timestamp', 'Czas pomiaru', 200)]:
+        table_frame = ttk.Frame(left)
+        table_frame.pack(fill='x')
+        self.api_table = ttk.Treeview(table_frame, columns=('name', 'freshness', 'mode', 'anomaly', 'timestamp'), show='headings', selectmode='browse', height=3)
+        for key, title, width in [('name', 'Urządzenie', 280), ('freshness', 'Dane', 100), ('mode', 'Tryb pracy', 110), ('anomaly', 'Anomalia', 90), ('timestamp', 'Czas pomiaru', 200)]:
             self.api_table.heading(key, text=title)
             self.api_table.column(key, width=width)
-        bar = ttk.Scrollbar(left, orient='vertical', command=self.api_table.yview)
+        bar = ttk.Scrollbar(table_frame, orient='vertical', command=self.api_table.yview)
         self.api_table.configure(yscrollcommand=bar.set)
         bar.pack(side='right', fill='y')
-        self.api_table.pack(fill='both', expand=True)
+        self.api_table.pack(fill='x', expand=True)
         self.api_table.bind('<<TreeviewSelect>>', self.api_detail)
+        charts_frame = ttk.Frame(left)
+        charts_frame.pack(fill='both', expand=True)
+        charts_frame.columnconfigure(0, weight=1)
+        charts_frame.rowconfigure((0, 1), weight=1, uniform='charts')
+        self.api_charts = ComparisonChart(charts_frame, padding=(0, 2, 4, 0))
+        self.api_charts.grid(row=0, column=0, sticky='nsew')
+        self.substation_chart = SubstationChart(charts_frame, padding=(0, 2, 4, 0))
+        self.substation_chart.grid(row=1, column=0, sticky='nsew')
         ttk.Label(right, text='Parametry urządzenia', style='Metric.TLabel').pack(anchor='w')
         metrics_frame = ttk.Frame(right)
         metrics_frame.pack(fill='both', expand=True)
@@ -111,8 +134,14 @@ class EcoWindApp(tk.Tk):
         self.api_json = tk.Text(right, height=10, wrap='word', state='disabled')
         self.api_json.pack(fill='both', expand=True)
 
-    def api_request(self):
+    def api_request(self, scheduled=False):
         if self.api_busy:
+            # Złącz wielokrotne kliknięcia / przekroczone terminy w jedno
+            # oczekujące żądanie każdego rodzaju. Nie uruchamiaj dwóch naraz.
+            if scheduled:
+                self.api_scheduled_pending = True
+            else:
+                self.api_manual_pending = True
             return
         self.api_busy = True
         def work():
@@ -124,13 +153,13 @@ class EcoWindApp(tk.Tk):
 
     def schedule_api(self):
         now = time.monotonic()
-        while self.api_next <= now:
-            self.api_next += 10
-        self.api_timer = self.after(max(1, int((self.api_next - now) * 1000)), self.api_tick)
+        if self.api_next <= now:
+            self.api_next += int(now - self.api_next) + 1
+        self.api_timer = self.after(max(1, round((self.api_next - now) * 1000)), self.api_tick)
 
     def api_tick(self):
-        self.api_request()
-        self.api_next += 10
+        self.api_request(scheduled=True)
+        self.api_next += 1
         self.schedule_api()
 
     def poll_api(self):
@@ -141,22 +170,109 @@ class EcoWindApp(tk.Tk):
         else:
             self.api_busy = False
             if error is not None:
+                self.telemetry_worker.record_error(error)
+                self.update_api_anomaly_summary(None)
+                self.api_charts.mark_unavailable()
+                self.substation_chart.mark_unavailable()
+                self.api_current_ids = set()
                 last = self.api_last_time or 'brak'
-                self.api_status.set(f'Dane nieaktualne • ostatni zestaw: {last} • {error}')
+                self.api_status.set(f'Dane archiwalne • ostatni zestaw: {last} • {error}' if self.api_records else f'Brak danych • {error}')
             else:
-                selected = self.api_table.selection()
-                self.api_records = {item['device_id']: item for item in payload['data']}
-                self.api_table.delete(*self.api_table.get_children())
-                for device_id, item in self.api_records.items():
-                    anomaly = item.get('is_anomaly')
-                    self.api_table.insert('', 'end', iid=device_id, values=(item.get('device_name', device_id), item.get('operation_mode', '—'), 'Tak' if anomaly is True else 'Nie' if anomaly is False else '—', item.get('timestamp', '—')))
+                self.telemetry_worker.submit(payload)
+                self.update_api_anomaly_summary(payload['data'])
+                self.record_api_anomalies(payload['data'])
+                self.api_charts.update_records(payload['data'])
+                self.substation_chart.update_records(payload['data'])
+                self.api_current_ids = {item['device_id'] for item in payload['data']}
+                self.api_records.update({item['device_id']: item for item in payload['data']})
                 self.api_last_time = str(payload.get('generated_at') or 'brak')
-                self.api_status.set(f'Ostatni zestaw: {self.api_last_time}' if self.api_records else f'Brak urządzeń • {self.api_last_time}')
-                choice = selected[0] if selected and selected[0] in self.api_records else next(iter(self.api_records), None)
-                if choice:
-                    self.api_table.selection_set(choice)
-                self.api_detail()
-        self.api_poll_timer = self.after(200, self.poll_api)
+                if self.api_current_ids:
+                    self.api_status.set(f'Ostatni zestaw: {self.api_last_time} • aktualne: {len(self.api_current_ids)} • archiwalne: {len(self.api_records) - len(self.api_current_ids)}')
+                elif self.api_records:
+                    self.api_status.set(f'Serwer nie zwrócił urządzeń • pokazano dane archiwalne • {self.api_last_time}')
+                else:
+                    self.api_status.set(f'Brak urządzeń • {self.api_last_time}')
+            self.api_refresh_table()
+            if self.api_manual_pending:
+                self.api_manual_pending = False
+                self.api_request()
+            elif self.api_scheduled_pending:
+                self.api_scheduled_pending = False
+                self.api_request(scheduled=True)
+        self.check_telemetry_errors()
+        self.api_poll_timer = self.after(50, self.poll_api)
+
+    def check_telemetry_errors(self):
+        try:
+            while True:
+                self.telemetry_error = self.telemetry_worker.errors.get_nowait()
+        except Empty:
+            pass
+        if self.telemetry_error:
+            self.telemetry_status.set('Błąd zapisu raportu telemetrycznego — raport może być niepełny. '
+                                      + str(self.telemetry_error))
+
+    def update_api_anomaly_summary(self, records):
+        """Podsumuj flagi poszczególnych urządzeń z ostatniej odpowiedzi."""
+        if records is None:
+            message = 'Anomalie API: dane nieaktualne — nie można potwierdzić bieżącego stanu.'
+            last_active = [item for key, item in self.api_records.items()
+                           if item.get('is_anomaly') is True or self.api_anomaly_state.get(key) is True]
+            if last_active:
+                names = [str(item.get('device_name') or item['device_id']) for item in last_active[:3]]
+                message += f" Ostatnio zgłoszono: {', '.join(names)}."
+            color = '#775500'
+        elif not records:
+            message = 'Anomalie API: serwer nie zwrócił urządzeń; stan jest nieznany.'
+            color = '#775500'
+        else:
+            affected = [item for item in records if item.get('is_anomaly') is True]
+            unknown = sum(type(item.get('is_anomaly')) is not bool for item in records)
+            if affected:
+                names = [str(item.get('device_name') or item['device_id']) for item in affected[:3]]
+                remainder = f' i {len(affected) - 3} innych' if len(affected) > 3 else ''
+                message = f"Anomalia API: {len(affected)} urządzeń — {', '.join(names)}{remainder}."
+                color = '#a32424'
+            elif unknown:
+                message = 'Anomalie API: brak potwierdzonych anomalii w otrzymanych danych.'
+                color = '#775500'
+            else:
+                message = 'Anomalie API: brak anomalii w ostatnio otrzymanych danych.'
+                color = '#23663b'
+            if unknown:
+                message += f' Nieznany stan: {unknown} urządzeń.'
+                last_active = [item for item in records
+                               if type(item.get('is_anomaly')) is not bool and
+                               (self.api_anomaly_state.get(item['device_id']) is True or
+                                self.api_records.get(item['device_id'], {}).get('is_anomaly') is True)]
+                if last_active:
+                    names = [str(item.get('device_name') or item['device_id']) for item in last_active[:3]]
+                    message += f" Ostatnie zgłoszenia nieaktualne: {', '.join(names)}."
+            missing = set(self.api_records) - {item['device_id'] for item in records}
+            if missing:
+                message += f' Brak bieżących danych: {len(missing)} urządzeń.'
+                if not affected:
+                    color = '#775500'
+                last_active = [self.api_records[key] for key in sorted(missing)
+                               if self.api_records[key].get('is_anomaly') is True
+                               or self.api_anomaly_state.get(key) is True]
+                if last_active:
+                    names = [str(item.get('device_name') or item['device_id']) for item in last_active[:3]]
+                    message += f" Ostatnie zgłoszenia nieaktualne: {', '.join(names)}."
+        self.api_anomaly_summary.set(message)
+        self.api_anomaly_label.configure(foreground=color)
+
+    def api_refresh_table(self):
+        selected = self.api_table.selection()
+        self.api_table.delete(*self.api_table.get_children())
+        for device_id, item in self.api_records.items():
+            anomaly = item.get('is_anomaly')
+            freshness = 'Aktualny' if device_id in self.api_current_ids else 'Archiwalny'
+            self.api_table.insert('', 'end', iid=device_id, values=(item.get('device_name', device_id), freshness, item.get('operation_mode', '—'), 'Tak' if anomaly is True else 'Nie' if anomaly is False else '—', item.get('timestamp', '—')))
+        choice = selected[0] if selected and selected[0] in self.api_records else next(iter(self.api_records), None)
+        if choice:
+            self.api_table.selection_set(choice)
+        self.api_detail()
 
     def api_detail(self, event=None):
         selection = self.api_table.selection()
@@ -187,108 +303,19 @@ class EcoWindApp(tk.Tk):
         self.api_json.insert('1.0', json.dumps(record, ensure_ascii=False, indent=2))
         self.api_json.configure(state='disabled')
 
-    def _farm_page(self, page):
-        toolbar = ttk.Frame(page)
-        toolbar.pack(fill='x', pady=(0, 9))
-        toolbar.columnconfigure(1, weight=1)
-        controls = ttk.Frame(toolbar)
-        controls.grid(row=0, column=0, sticky='w')
-        ttk.Button(controls, text='▶  Jeden krok', style='Accent.TButton', command=self.step).pack(side='left')
-        self.run_button = ttk.Button(controls, text='▶▶  Start automatyczny', command=self.toggle_run)
-        self.run_button.pack(side='left', padx=6)
-        ttk.Label(controls, text='Odstęp:').pack(side='left', padx=(10, 3))
-        self.delay = tk.StringVar(value='1 s')
-        ttk.Combobox(controls, textvariable=self.delay, values=['0,5 s', '1 s', '2 s', '5 s'], state='readonly', width=6).pack(side='left')
-        ttk.Button(controls, text='Resetuj farmę', command=self.reset).pack(side='left', padx=(14, 0))
-
-        weather = ttk.Frame(toolbar)
-        ttk.Label(weather, text='Wiatr (0–30 m/s):').pack(side='left')
-        self.wind_target = tk.StringVar(value='8')
-        ttk.Spinbox(weather, from_=0, to=30, increment=0.5, textvariable=self.wind_target, width=5).pack(side='left', padx=6)
-        ttk.Button(weather, text='Ustaw wiatr', command=self.set_wind).pack(side='left')
-        self.wind_status = tk.StringVar(value='Ustawiono: 8 m/s')
-        ttk.Label(weather, textvariable=self.wind_status).pack(side='left', padx=(6, 0))
-        save_button = ttk.Button(toolbar, text='Zapisz wyniki…', command=self.save)
-        save_button.grid(row=0, column=2, sticky='e')
-
-        # Przy węższym oknie przenosimy ustawienia wiatru do drugiego rzędu.
-        layout = {'compact': None}
-        def arrange_toolbar(event):
-            compact = event.width < controls.winfo_reqwidth() + weather.winfo_reqwidth() + save_button.winfo_reqwidth() + 28
-            if compact == layout['compact']:
-                return
-            layout['compact'] = compact
-            if compact:
-                weather.grid(row=1, column=0, columnspan=3, sticky='w', pady=(6, 0))
-            else:
-                weather.grid(row=0, column=1, columnspan=1, sticky='w', padx=(12, 8), pady=0)
-        toolbar.bind('<Configure>', arrange_toolbar)
-        split = ttk.Panedwindow(page, orient='horizontal')
-        split.pack(fill='both', expand=True)
-        left = ttk.Frame(split, padding=(0, 0, 10, 0))
-        right = ttk.Frame(split)
-        split.add(left, weight=3)
-        split.add(right, weight=2)
-        control = ttk.LabelFrame(left, text='Wybrana turbina', padding=8)
-        control.pack(fill='x', pady=(0, 8))
-        self.detail = ttk.Label(control, text='', style='Metric.TLabel')
-        self.detail.pack(anchor='w', pady=(0, 6))
-        control_buttons = ttk.Frame(control)
-        control_buttons.pack(fill='x')
-        self.connection_button = ttk.Button(control_buttons, command=self.toggle_connection)
-        self.connection_button.pack(side='left', padx=(0, 6))
-        self.anomaly_button = ttk.Button(control_buttons, command=self.toggle_anomaly)
-        self.anomaly_button.pack(side='left')
-        ttk.Label(left, text='Farma  •  wybierz turbinę, aby zobaczyć szczegóły', style='Metric.TLabel').pack(anchor='w', pady=(0, 5))
-        frame = ttk.Frame(left)
-        frame.pack(fill='both', expand=True)
-        columns = ('id', 'connection', 'wind', 'power', 'rotor', 'operating', 'alarm')
-        self.table = ttk.Treeview(frame, columns=columns, show='headings', selectmode='browse')
-        for col, label, width in [('id', 'Turbina', 70), ('connection', 'Łączność', 76),
-                ('wind', 'Wiatr (m/s)', 100), ('power', 'Moc modelu kW', 115), ('rotor', 'Wirnik (obr/min)', 125),
-                ('operating', 'Stan pracy', 125), ('alarm', 'Anomalia', 80)]:
-            self.table.heading(col, text=label)
-            self.table.column(col, width=width, minwidth=60, stretch=col == 'operating', anchor='w')
-        scroll = ttk.Scrollbar(frame, orient='vertical', command=self.table.yview)
-        self.table.configure(yscrollcommand=scroll.set)
-        self.table.pack(side='left', fill='both', expand=True)
-        scroll.pack(side='right', fill='y')
-        self.table.tag_configure('offline', background='#fff1df')
-        self.table.tag_configure('anomaly', background='#fee9e7')
-        self.table.bind('<<TreeviewSelect>>', self.on_select)
-        panels = ttk.Panedwindow(right, orient='vertical')
-        panels.pack(fill='both', expand=True)
-        details_panel = ttk.Frame(panels)
-        json_panel = ttk.Frame(panels)
-        panels.add(details_panel, weight=3)
-        panels.add(json_panel, weight=2)
-        ttk.Label(details_panel, text='Szczegóły telemetrii • dane symulowane • ✎ ręcznie', style='Metric.TLabel').pack(anchor='w', pady=(0, 5))
-        details_frame = ttk.Frame(details_panel)
-        details_frame.pack(fill='both', expand=True)
-        self.details_table = ttk.Treeview(details_frame, columns=('name', 'value'), show='headings', selectmode='none', height=3)
-        self.details_table.heading('name', text='Parametr')
-        self.details_table.heading('value', text='Wartość')
-        self.details_table.column('name', width=220, minwidth=160)
-        self.details_table.column('value', width=160, minwidth=100)
-        details_scroll = ttk.Scrollbar(details_frame, orient='vertical', command=self.details_table.yview)
-        self.details_table.configure(yscrollcommand=details_scroll.set)
-        self.details_table.pack(side='left', fill='both', expand=True)
-        details_scroll.pack(side='right', fill='y')
-        ttk.Label(json_panel, text='Wiadomości MQTT • podgląd JSON', style='Metric.TLabel').pack(anchor='w', pady=(6, 2))
-        self.json_status = tk.StringVar()
-        ttk.Label(json_panel, textvariable=self.json_status, wraplength=420).pack(anchor='w', pady=(0, 4))
-        json_frame = ttk.Frame(json_panel)
-        json_frame.pack(fill='both', expand=True)
-        self.json_view = tk.Text(json_frame, height=5, width=40, wrap='word', font=('Consolas', 9), state='disabled')
-        json_scroll = ttk.Scrollbar(json_frame, orient='vertical', command=self.json_view.yview)
-        self.json_view.configure(yscrollcommand=json_scroll.set)
-        self.json_view.pack(side='left', fill='both', expand=True)
-        json_scroll.pack(side='right', fill='y')
-        self.status = tk.StringVar(value='Dane są generowane przez symulator.')
-        ttk.Label(page, textvariable=self.status, wraplength=1300).pack(fill='x', pady=(6, 0))
-
     def _mqtt_page(self, page):
         ttk.Label(page, text='Wysyłka symulowanej telemetrii do MQTT', style='Metric.TLabel').pack(anchor='w')
+        controls = ttk.LabelFrame(page, text='Generowanie danych symulowanych', padding=8)
+        controls.pack(fill='x', pady=(6, 8))
+        ttk.Button(controls, text='Jeden krok', command=self.step).pack(side='left')
+        self.run_button = ttk.Button(controls, text='▶▶  Start automatyczny', command=self.toggle_run)
+        self.run_button.pack(side='left', padx=6)
+        self.delay = tk.StringVar(value='1 s')
+        ttk.Combobox(controls, textvariable=self.delay, values=['0,5 s', '1 s', '2 s', '5 s'], state='readonly', width=6).pack(side='left')
+        ttk.Button(controls, text='Reset symulacji', command=self.reset).pack(side='left', padx=6)
+        ttk.Button(controls, text='Zapisz wyniki…', command=self.save).pack(side='left')
+        self.status = tk.StringVar(value='Dane są generowane przez symulator.')
+        ttk.Label(page, textvariable=self.status, wraplength=1100).pack(anchor='w', pady=(0, 6))
         form = ttk.LabelFrame(page, text='Broker MQTT', padding=12)
         form.pack(fill='x', anchor='nw')
         self.mqtt_host = tk.StringVar()
@@ -379,116 +406,6 @@ class EcoWindApp(tk.Tk):
         self.mqtt_disconnect_button.configure(state='normal' if self.mqtt_active else 'disabled')
         self.mqtt_timer = self.after(250, self.poll_mqtt)
 
-    def _manual_page(self, page):
-        ttk.Label(page, text='Ręczna zmiana danych telemetrycznych', style='Metric.TLabel').pack(anchor='w')
-        selector = ttk.Frame(page)
-        selector.pack(fill='x', pady=(0, 8))
-        ttk.Label(selector, text='Turbina:').pack(side='left')
-        self.manual_turbine = tk.StringVar(value=self.selected)
-        choice = ttk.Combobox(selector, textvariable=self.manual_turbine, values=[t['id'] for t in self.farm.turbines], state='readonly', width=7)
-        choice.pack(side='left', padx=6)
-        choice.bind('<<ComboboxSelected>>', self.select_manual_turbine)
-        ttk.Button(selector, text='Zastosuj wartości', style='Accent.TButton', command=self.apply_manual_values).pack(side='left', padx=(10, 6))
-        ttk.Button(selector, text='Usuń wszystkie nadpisania tej turbiny', command=self.clear_manual_values).pack(side='left')
-        self.manual_status = tk.StringVar(value='Brak ręcznych nadpisań.')
-        ttk.Label(page, textvariable=self.manual_status, wraplength=1250).pack(anchor='w', pady=(0, 6))
-        outer = ttk.Frame(page)
-        outer.pack(fill='both', expand=True)
-        canvas = tk.Canvas(outer, highlightthickness=0)
-        bar = ttk.Scrollbar(outer, orient='vertical', command=canvas.yview)
-        canvas.configure(yscrollcommand=bar.set)
-        canvas.pack(side='left', fill='both', expand=True)
-        bar.pack(side='right', fill='y')
-        rows = ttk.Frame(canvas)
-        window = canvas.create_window((0, 0), window=rows, anchor='nw')
-        rows.bind('<Configure>', lambda event: canvas.configure(scrollregion=canvas.bbox('all')))
-        canvas.bind('<Configure>', lambda event: canvas.itemconfigure(window, width=event.width))
-        # Kółko myszy przewija formularz także wtedy, gdy kursor jest nad polem.
-        def scroll(event):
-            if self.notebook.select() == str(page):
-                canvas.yview_scroll(int(-event.delta / 120), 'units')
-        self.bind_all('<MouseWheel>', scroll, add='+')
-        for col, title in enumerate(('Parametr', 'Ostatni odczyt', 'Wartość ręczna', 'Dopuszczalny zakres')):
-            ttk.Label(rows, text=title, style='Metric.TLabel').grid(row=0, column=col, sticky='w', padx=(0, 12), pady=(0, 6))
-        self.manual_entries = {}
-        self.manual_current = {}
-        for row, (key, (label, unit, minimum, maximum)) in enumerate(self.farm.MANUAL_FIELDS.items(), start=1):
-            title = f'{label} ({unit})' if unit else label
-            ttk.Label(rows, text=title).grid(row=row, column=0, sticky='w', padx=(0, 12), pady=3)
-            current = tk.StringVar(value='—')
-            ttk.Label(rows, textvariable=current, width=19).grid(row=row, column=1, sticky='w', padx=(0, 12))
-            var = tk.StringVar()
-            ttk.Entry(rows, textvariable=var, width=19).grid(row=row, column=2, sticky='w', padx=(0, 12))
-            ttk.Label(rows, text=f'{minimum:g} – {maximum:g}').grid(row=row, column=3, sticky='w')
-            self.manual_entries[key] = var
-            self.manual_current[key] = current
-        rows.columnconfigure(0, weight=1)
-        self.load_manual_values()
-
-    def select_manual_turbine(self, event=None):
-        self.selected = self.manual_turbine.get()
-        self.table.selection_set(self.selected)
-        self.table.see(self.selected)
-        self.refresh_detail()
-        self.load_manual_values()
-
-    def load_manual_values(self):
-        overrides = self.farm.get_manual_values(self.selected)
-        for key, var in self.manual_entries.items():
-            var.set(str(overrides[key]) if key in overrides else '')
-        self.manual_status.set(f'Aktywne nadpisania: {len(overrides)}. Zmiany formularza zastosuj przyciskiem powyżej.')
-        self.refresh_manual_current()
-
-    def refresh_manual_current(self):
-        if not hasattr(self, 'manual_current'):
-            return
-        record = self.latest.get(self.selected, {})
-        overrides = set(record.get('manual_fields', []))
-        for key, var in self.manual_current.items():
-            value = self.value(record, key)
-            var.set(value + ('  ✎ ręcznie' if key in overrides else ''))
-
-    def apply_manual_values(self):
-        values = {}
-        try:
-            for key, var in self.manual_entries.items():
-                text = var.get().strip().replace(',', '.')
-                if text:
-                    try:
-                        values[key] = float(text)
-                    except ValueError:
-                        label = self.farm.MANUAL_FIELDS[key][0]
-                        raise ValueError(f'{label}: podaj liczbę lub pozostaw pole puste.') from None
-            # Silnik waliduje wszystkie nowe wartości przed usunięciem pustych pól.
-            self.farm.set_manual_values(self.selected, values)
-            self.farm.clear_manual_values(self.selected, [key for key in self.manual_entries if key not in values])
-        except ValueError as exc:
-            messagebox.showerror('Nieprawidłowe dane', str(exc), parent=self)
-            return
-        self.record_event({'tick': self.farm.tick, 'turbine': self.selected, 'event': 'manual_values', 'value': values.copy()})
-        self.load_manual_values()
-        self.manual_status.set(f'Zapisano {len(values)} nadpisań turbiny {self.selected}. Będą widoczne od kolejnego kroku.')
-        self.status.set(f'Zmieniono wartości ręczne turbiny {self.selected}. Wykonaj kolejny krok, aby zobaczyć efekt.')
-
-    def clear_manual_values(self):
-        self.farm.clear_manual_values(self.selected)
-        self.record_event({'tick': self.farm.tick, 'turbine': self.selected, 'event': 'manual_values_cleared'})
-        self.load_manual_values()
-        self.manual_status.set(f'Usunięto nadpisania turbiny {self.selected}. Automatyczne wartości pojawią się w kolejnym kroku.')
-        self.status.set(f'Przywrócono automatykę turbiny {self.selected}; efekt od kolejnego kroku.')
-
-    def current(self):
-        return next(t for t in self.farm.turbines if t['id'] == self.selected)
-
-    def on_select(self, event=None):
-        selection = self.table.selection()
-        if selection:
-            if self.selected != selection[0]:
-                self.selected = selection[0]
-                self.manual_turbine.set(self.selected)
-                self.load_manual_values()
-            self.refresh_detail()
-
     # Nazwy i jednostki są prezentacyjne; surowe klucze pozostają w eksporcie.
     FIELDS = [
         ('timestamp', 'Czas symulacji', ''),
@@ -518,101 +435,55 @@ class EcoWindApp(tk.Tk):
         ('anomaly_score', 'Wynik anomalii (heurystyka)', ''),
     ]
 
-    @staticmethod
-    def value(record, key, unit=''):
-        value = record.get(key) if record else None
-        if value is None:
-            return '—'
-        if isinstance(value, list):
-            value = ', '.join(value) if value else 'Brak'
-        if isinstance(value, float):
-            value = f'{value:.3f}'.rstrip('0').rstrip('.')
-        return str(value) + (f' {unit}' if unit else '')
-
-    def refresh(self):
-        for t in self.farm.turbines:
-            tid = t['id']
-            record = self.latest.get(tid, {})
-            values = (f'Turbina {tid}', 'Tak' if t['connected'] else 'Brak',
-                      self.value(record, 'wind_speed_ms'), self.value(record, 'active_power_kw'),
-                      self.value(record, 'rotor_rpm'), self.value(record, 'operating_state'),
-                      'Wymuszona' if t['anomaly'] else 'Nie')
-            tags = ('offline',) if not t['connected'] else ('anomaly',) if t['anomaly'] else ()
-            if self.table.exists(tid):
-                self.table.item(tid, values=values, tags=tags)
-            else:
-                self.table.insert('', 'end', iid=tid, values=values, tags=tags)
-        connected = sum(t['connected'] for t in self.farm.turbines)
-        anomalies = sum(t['anomaly'] for t in self.farm.turbines)
-        records = list(self.latest.values())
-        power = sum(r.get('active_power_kw') or 0 for r in records)
-        energy = sum(r.get('energy_kwh') or 0 for r in records)
-        winds = [r['wind_speed_ms'] for r in records if r.get('wind_speed_ms') is not None]
-        wind = sum(winds) / len(winds) if winds else 0
-        self.stats.configure(text=f'Krok: {self.farm.tick}  •  Wiatr śr.: {wind:.1f} m/s  •  Moc modelu: {power:,.0f} kW  •  Energia: {energy:,.1f} kWh  •  Łączność: {connected}/{len(self.farm.turbines)}  •  Anomalie: {anomalies}')
-        self.table.selection_set(self.selected)
-        self.refresh_detail()
-        self.refresh_manual_current()
-
-    def refresh_detail(self):
-        t = self.current()
-        conn = 'połączona' if t['connected'] else 'brak łączności — stan modelu'
-        self.detail.configure(text=f"Turbina {t['id']}  •  {conn}  •  {'anomalia włączona' if t['anomaly'] else 'bez wymuszonej anomalii'}")
-        self.connection_button.configure(text='Przywróć łączność' if not t['connected'] else 'Utrata łączności')
-        self.anomaly_button.configure(text='Wyłącz anomalię' if t['anomaly'] else 'Wywołaj anomalię')
-        record = self.latest.get(t['id'], {})
-        self.details_table.delete(*self.details_table.get_children())
-        for key, label, unit in self.FIELDS:
-            if key in record:
-                marker = ' ✎' if key in record.get('manual_fields', []) else ''
-                self.details_table.insert('', 'end', values=(label + marker, self.value(record, key, unit)))
-        if record:
-            count = len(record.get('messages', []))
-            self.details_table.insert('', 'end', values=('Komunikaty MQTT (symulowane)', f'{count} w ostatnim kroku'))
-        messages = record.get('messages', []) if t['connected'] else []
-        if not t['connected']:
-            description = 'Brak łączności turbiny: nie powstaje wiadomość do wysłania.'
-        elif not messages:
-            description = 'Brak wiadomości w ostatnim kroku. Wykonaj kolejny krok.'
-        else:
-            description = f"Temat: {messages[0]['topic']} • krok {record['tick']} • dane symulowane. Stan połączenia w zakładce MQTT."
-        self.json_status.set(description)
-        scroll_position = self.json_view.yview()[0]
-        self.json_view.configure(state='normal')
-        self.json_view.delete('1.0', 'end')
-        self.json_view.insert('1.0', json.dumps(messages[0]['payload'] if messages else {}, ensure_ascii=False, indent=2))
-        self.json_view.configure(state='disabled')
-        self.json_view.yview_moveto(scroll_position)
-
     def record_event(self, event):
         self.events.append(event)
         if len(self.events) > 1000:
             self.events.pop(0)
             self.events_dropped += 1
+        kind = event.get('event')
+        if kind in ('anomaly', 'connection'):
+            # Brak łączności jest incydentem, a jej odzyskanie jego zakończeniem.
+            active = event['value'] if kind == 'anomaly' else not event['value']
+            simulation_time = self.latest.get(event['turbine'], {}).get('timestamp')
+            self.record_incident('anomalia' if kind == 'anomaly' else 'utrata_lacznosci',
+                                 'symulacja', event['turbine'], 'poczatek' if active else 'koniec',
+                                 czas_symulacji=simulation_time, krok=event['tick'])
 
-    def set_wind(self):
+    def record_incident(self, rodzaj, zrodlo, urzadzenie, stan, **details):
+        """Zapis nie powinien przerywać symulacji przy błędzie pliku."""
         try:
-            value = float(self.wind_target.get().replace(',', '.'))
-            self.farm.set_wind_target(value)
-        except (ValueError, TypeError):
-            messagebox.showerror('Nieprawidłowy wiatr', 'Podaj liczbę od 0 do 30 m/s.', parent=self)
-            return
-        self.wind_status.set(f'Ustawiono: {value:g} m/s')
-        self.status.set(f'Ustawiono docelowy wiatr na {value:g} m/s. Prędkość wiatru zmienia się stopniowo.')
+            zapisz_zdarzenie(rodzaj, zrodlo, urzadzenie, stan, **details)
+        except (OSError, ValueError) as exc:
+            if not self.incident_log_error:
+                messagebox.showwarning('Błąd rejestru zdarzeń',
+                    'Nie udało się zapisać zdarzenia do pliku. Sprawdź dostęp do folderu '
+                    f'rejestr_zdarzen.\n\nSzczegóły: {exc}', parent=self)
+            self.incident_log_error = True
+            return False
+        self.incident_log_error = False
+        return True
 
-    def toggle_connection(self):
-        t = self.current()
-        self.farm.set_connection(t['id'], not t['connected'])
-        self.record_event({'tick': self.farm.tick, 'turbine': t['id'], 'event': 'connection', 'value': t['connected']})
-        self.status.set(f"Zmieniono łączność turbiny {t['id']}. Kolejny krok pokaże skutek.")
-        self.refresh()
-
-    def toggle_anomaly(self):
-        t = self.current()
-        self.farm.set_anomaly(t['id'], not t['anomaly'])
-        self.record_event({'tick': self.farm.tick, 'turbine': t['id'], 'event': 'anomaly', 'value': t['anomaly']})
-        self.status.set(f"Zmieniono anomalię turbiny {t['id']}. Kolejny krok pokaże skutek.")
-        self.refresh()
+    def record_api_anomalies(self, records):
+        """Rejestruj przejścia flagi API, bez wnioskowania o brakującym stanie."""
+        for item in records:
+            active = item.get('is_anomaly')
+            if type(active) is not bool:
+                continue
+            device = item['device_id']
+            source_time = item.get('timestamp')
+            if not isinstance(source_time, str) or not source_time.strip():
+                source_time = None
+            previous = self.api_anomaly_state.get(device)
+            if active and previous is not True:
+                if self.record_incident('anomalia', 'api', device, 'poczatek',
+                                        czas_zrodla=source_time):
+                    self.api_anomaly_state[device] = True
+            elif not active and previous is True:
+                if self.record_incident('anomalia', 'api', device, 'koniec',
+                                        czas_zrodla=source_time):
+                    self.api_anomaly_state[device] = False
+            elif previous is None:
+                self.api_anomaly_state[device] = False
 
     def step(self):
         records = self.farm.step()
@@ -627,7 +498,6 @@ class EcoWindApp(tk.Tk):
             self.farm.history.pop(0)
         self.latest = {r['turbine'].split('-')[-1]: r for r in records}
         self.status.set(f'Wykonano krok {self.farm.tick}. Odczyty i komunikaty są symulowane. Historia: ostatnie 500 kroków.')
-        self.refresh()
 
     def toggle_run(self):
         if self.running:
@@ -653,14 +523,17 @@ class EcoWindApp(tk.Tk):
 
     def reset(self):
         self.stop()
+        # Reset kończy aktualnie wymuszone zdarzenia modelu; dziennik pozostaje trwały.
+        for turbine in self.farm.turbines:
+            for kind, active in (('anomaly', turbine['anomaly']), ('connection', not turbine['connected'])):
+                if active:
+                    self.record_event({'tick': self.farm.tick, 'turbine': turbine['id'],
+                                       'event': kind, 'value': kind == 'connection'})
         self.farm.reset()
-        self.wind_target.set('8')
-        self.wind_status.set('Ustawiono: 8 m/s')
         self.latest.clear()
         self.events.clear()
         self.events_dropped = 0
         self.step()
-        self.load_manual_values()
         self.status.set('Zresetowano farmę i wygenerowano pierwszy odczyt.')
 
     def save(self):
@@ -685,6 +558,9 @@ class EcoWindApp(tk.Tk):
             messagebox.showerror('Nie udało się zapisać', str(exc), parent=self)
 
     def close(self):
+        if self.closing:
+            return
+        self.closing = True
         self.stop()
         if self.mqtt_timer is not None:
             self.after_cancel(self.mqtt_timer)
@@ -692,6 +568,19 @@ class EcoWindApp(tk.Tk):
         for timer in (self.api_timer, self.api_poll_timer):
             if timer is not None:
                 self.after_cancel(timer)
+        self.telemetry_worker.stop()
+        self.finish_close()
+
+    def finish_close(self):
+        self.check_telemetry_errors()
+        if self.telemetry_worker.is_alive():
+            self.after(50, self.finish_close)
+            return
+        self.check_telemetry_errors()
+        if self.telemetry_error:
+            messagebox.showwarning('Błąd raportu telemetrycznego',
+                                   'Raport może być niepełny.\n\n' + str(self.telemetry_error), parent=self)
+        self.update_idletasks()
         self.destroy()
 
 
