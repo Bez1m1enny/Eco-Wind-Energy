@@ -119,31 +119,34 @@ class FullWindowLayoutTests(unittest.TestCase):
         self.app.update()
         self.addCleanup(self.app.close)
 
-    def test_comparison_chart_is_below_table_and_resizes(self):
+    def test_chart_and_json_are_aligned_below_device_cards(self):
         charts = self.app.api_charts
         self.assertTrue(charts.winfo_ismapped())
-        self.assertGreater(charts.winfo_rooty(), self.app.api_table.winfo_rooty())
+        self.assertGreater(charts.winfo_rooty(), self.app.tiles_canvas.winfo_rooty())
         self.assertGreaterEqual(charts.canvas.winfo_height(), 60)
-        station = self.app.substation_chart
-        self.assertTrue(station.winfo_ismapped())
-        self.assertGreater(station.winfo_rooty(), charts.winfo_rooty())
-        self.assertGreaterEqual(station.canvas.winfo_height(), 60)
-        self.assertGreater(len(charts.parameter_buttons), 2)
+        json_card = self.app.api_json.master.master
+        self.assertEqual(charts.winfo_rooty(), json_card.winfo_rooty())
+        self.assertEqual(charts.winfo_height(), json_card.winfo_height())
+        self.assertGreater(charts.winfo_width(), json_card.winfo_width())
+        self.assertGreaterEqual(json_card.winfo_width(), 290)
+        self.assertFalse(charts.button_frame.winfo_ismapped())
+        self.assertEqual(len(self.app.device_cards), 3)
         self.assertIn('archiwalny', charts.legend['wt_04_node'].cget('text').lower())
         height = charts.canvas.winfo_height()
         self.app.geometry('1400x850')
         self.app.update()
         self.assertGreater(charts.canvas.winfo_height(), height)
 
-    def test_buttons_and_charts_fit_at_full_hd(self):
+    def test_device_tiles_and_chart_fit_at_full_hd(self):
         self.app.geometry('1920x1080')
         self.app.update()
-        for charts in (self.app.api_charts, self.app.substation_chart):
-            self.assertGreaterEqual(charts.canvas.winfo_height(), 60)
-            for button in charts.parameter_buttons.values():
-                self.assertTrue(button.winfo_ismapped())
-                self.assertLessEqual(button.winfo_rootx() + button.winfo_width(),
-                                     charts.winfo_rootx() + charts.winfo_width())
+        self.assertEqual(self.app.tiles_canvas.yview(), (0.0, 1.0))
+        self.assertGreaterEqual(self.app.api_charts.canvas.winfo_height(), 60)
+        for card in self.app.device_cards.values():
+            for tile in card.tiles.values():
+                self.assertTrue(tile.winfo_ismapped())
+                self.assertLessEqual(tile.winfo_rootx() + tile.winfo_width(),
+                                     card.winfo_rootx() + card.winfo_width())
 
 
 if __name__ == '__main__':

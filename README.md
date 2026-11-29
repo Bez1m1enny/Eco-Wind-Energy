@@ -1,5 +1,7 @@
 # Eco-Wind — symulator telemetrii farmy
 
+Ta kopia zawiera odświeżony interfejs. Dane i rejestr zdarzeń są przechowywane w katalogach tej kopii.
+
 Uruchom `Uruchom.bat` w tym folderze. Na tym komputerze skrypt może użyć Pythona dołączonego do Codex; na innym potrzebny jest Python 3.10 lub nowszy z Tkinter. Można też wykonać `python app.py` w katalogu programu. Program nie wymaga dodatkowych bibliotek.
 
 ## Obsługa
@@ -28,21 +30,21 @@ Moduł funkcji znajduje się w `rejestr_zdarzen/logger.py`. Testy rejestru: `pyt
 
 ## Telemetria API
 
-Zakładka **Telemetria API** pokazuje urządzenia i ich parametry ze scenariusza 7. Dane są pobierane po uruchomieniu i automatycznie co sekundę, także podczas korzystania z innych zakładek. Przycisk **Odśwież** uruchamia dodatkowe pobranie bez zmiany harmonogramu. Żądania są wykonywane w tle i nie nakładają się: jeśli poprzednie jeszcze trwa, kolejne czeka na jego zakończenie. Wybierz urządzenie, aby zobaczyć jego parametry i JSON. Przy błędzie pozostaje ostatni zestaw z oznaczeniem danych jako archiwalnych.
+Zakładka **Telemetria API** pokazuje urządzenia i ich parametry ze scenariusza 7. Każde urządzenie ma własną grupę kafelków z wartościami, statusem i czasem odczytu. Początkowo wykres jest pusty. Kliknięcie kafelka włącza jego serię oraz pokazuje JSON urządzenia po prawej; ponowne kliknięcie wyłącza tylko tę serię. Jeśli była ostatnią wybraną, wykres staje się pusty. Dane są pobierane po uruchomieniu i automatycznie co sekundę, także podczas korzystania z innych zakładek. Przycisk **Odśwież** uruchamia dodatkowe pobranie bez zmiany harmonogramu. Żądania są wykonywane w tle i nie nakładają się. Przy błędzie pozostaje ostatni zestaw z oznaczeniem danych jako archiwalnych.
 
-Lista zawiera również ostatnie znane urządzenia ze wcześniejszego zapisu `dane_archiwalne/scenariusz_7.json`: WT-01, WT-04 i stację transformatorową. Jeśli serwer nie zwraca danego urządzenia, jego odczyt pozostaje widoczny jako **archiwalny** wraz z oryginalnym czasem pomiaru. Nie jest to bieżący odczyt ani potwierdzenie łączności z urządzeniem. Jeśli urządzenie ponownie pojawi się w odpowiedzi, aplikacja zastąpi archiwalny rekord aktualnym. Archiwalne odczyty nie powodują zapisu nowych anomalii.
+Widok zawiera również ostatnie znane urządzenia ze wcześniejszego zapisu `dane_archiwalne/scenariusz_7.json`: WT-01, WT-04 i stację transformatorową. Jeśli serwer nie zwraca danego urządzenia, jego kafelki pozostają widoczne jako **archiwalne** wraz z oryginalnym czasem pomiaru. Nie jest to bieżący odczyt ani potwierdzenie łączności z urządzeniem. Jeśli urządzenie ponownie pojawi się w odpowiedzi, aplikacja zastąpi archiwalny rekord aktualnym. Archiwalne odczyty nie powodują zapisu nowych anomalii.
 
-Oznaczenie **Aktualny** oznacza obecność rekordu w ostatniej prawidłowej odpowiedzi serwera, a nie gwarancję świeżości pomiaru. Czas konkretnego odczytu znajduje się w kolumnie **Czas pomiaru**. Po błędzie pobierania wszystkie odczyty są oznaczane jako archiwalne.
+Oznaczenie **Aktualny** oznacza obecność rekordu w ostatniej prawidłowej odpowiedzi serwera, a nie gwarancję świeżości pomiaru. Czas odczytu znajduje się pod nazwą urządzenia. Po błędzie pobierania wszystkie odczyty są oznaczane jako archiwalne.
 
 ## Wykresy API
 
-Pod listą urządzeń w zakładce **Telemetria API** znajduje się wspólny wykres turbin WT-01 i WT-04 oraz osobny wykres stacji transformatorowej. Przyciski nad każdym wykresem pozwalają niezależnie wybrać parametr; pełna nazwa wybranego parametru znajduje się nad wykresem. Z wyboru parametrów wykresu turbin wyłączono drzwi szafy, wyłącznik sieci i informację o surowych drganiach; wartości te pozostają w szczegółach urządzenia. Serie turbin mają wspólną skalę, a kolory i legenda rozróżniają urządzenia oraz wskazują aktualność i stan anomalii. Parametry tekstowe i logiczne mają oś stanów. Wykresy automatycznie przesuwają okno ostatnich 20 sekund według czasu komputera; starsze próbki są usuwane z ich historii w pamięci.
+Pod kafelkami znajduje się jeden wykres oraz panel JSON o tej samej wysokości. Wybór kafelka turbiny pokazuje tylko jej serię; wybranie tego samego parametru drugiej turbiny dodaje drugą serię. Inny parametr zastępuje wcześniejszy wybór, aby nie łączyć różnych jednostek na jednej skali. Jeśli wybrane urządzenie ma dane archiwalne albo brak pomiaru w oknie wykresu, jego seria nie jest rysowana. Gdy oba kafelki są wybrane, a jedna turbina ma aktualny pomiar, widoczna jest tylko jej seria. Wybór parametru stacji lub innego urządzenia pokazuje jego serię. Kolory i legenda rozróżniają urządzenia oraz wskazują aktualność i stan anomalii. Parametry tekstowe i logiczne mają oś stanów. Oś automatycznie przesuwa okno ostatnich 20 sekund według czasu komputera; starsze próbki są usuwane z historii w pamięci.
 
-Oś czasu pokazuje rzeczywisty czas pomiaru w UTC. Wykresy pokazują wyłącznie serie urządzeń obecnych w ostatniej odpowiedzi API, dla których dostępne są poprawny czas i wartości parametrów. Dane archiwalne pozostają w tabeli, lecz nie są rysowane. Gdy urządzenie zniknie z odpowiedzi lub wystąpi błąd pobierania, jego seria znika; po wznowieniu pomiarów zaczyna się nowa seria. Brak urządzenia lub odpowiedzi API nie potwierdza zakończenia anomalii. Status „aktualny” oznacza obecność w odpowiedzi, a nie gwarancję świeżości znacznika czasu.
+Oś czasu pokazuje rzeczywisty czas pomiaru w UTC. Wykres przesuwa się płynnie, a linie parametrów liczbowych są wygładzane między rzeczywistymi pomiarami bez tworzenia dodatkowych ekstremów; wartości pośrednie są interpolacją. Przy zmianie parametru linie stopniowo się wygaszają, a przy pojawieniu się bieżących pomiarów rozjaśniają. Po utracie urządzenia, parametru lub odpowiedzi API nieaktualna seria znika natychmiast, także z animacji. Dane archiwalne pozostają w kafelkach i JSON, lecz nie są rysowane. Po wznowieniu pomiarów zaczyna się nowa seria. Brak urządzenia lub odpowiedzi API nie potwierdza zakończenia anomalii. Status „aktualny” oznacza obecność w odpowiedzi, a nie gwarancję świeżości znacznika czasu.
 
 WT-04 korzysta z tej samej odpowiedzi API scenariusza 7 co pozostałe urządzenia. Jeżeli w odpowiedzi nie ma `wt_04_node`, aplikacja nie ma źródła jego bieżących pomiarów: karta pozostaje oznaczona jako nieaktualna, a wykres automatycznie wznowi aktualizowanie po powrocie urządzenia w danych serwera.
 
-Historia pozostaje wyłącznie w pamięci aplikacji: maksymalnie 600 ostatnich próbek na urządzenie, co przy jednej próbce na sekundę odpowiada około 10 minutom. Rzeczywisty przedział zależy od dostępności urządzenia, czasu odpowiedzi i częstości pomiarów. Zamknięcie aplikacji czyści historię wykresów.
+Historia pozostaje wyłącznie w pamięci aplikacji: maksymalnie 20 sekund i 600 próbek na urządzenie. Zamknięcie aplikacji czyści historię wykresów.
 
 ## Model i założenia
 

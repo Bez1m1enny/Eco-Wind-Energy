@@ -3,8 +3,10 @@
 from collections import deque
 from datetime import datetime, timedelta, timezone
 import math
+import time
 import tkinter as tk
-from tkinter import ttk
+from tkinter import ttk, font
+import ui_theme as theme
 
 
 METRIC_LABELS = {
@@ -85,6 +87,71 @@ def utc_now():
     return datetime.now(timezone.utc)
 
 
+def animation_time():
+    return time.monotonic()
+
+
+def fade_color(color, background, opacity):
+    """Zmieszaj kolor linii z tłem płótna, ponieważ Tk nie obsługuje alfa."""
+    opacity = max(0.0, min(1.0, opacity))
+    foreground = [int(color[i:i + 2], 16) for i in (1, 3, 5)]
+    base = [int(background[i:i + 2], 16) for i in (1, 3, 5)]
+    return '#%02x%02x%02x' % tuple(round(b + (f - b) * opacity) for f, b in zip(foreground, base))
+
+
+def easing(progress):
+    progress = max(0.0, min(1.0, progress))
+    return progress * progress * (3 - 2 * progress)
+
+
+def smooth_line(points, subdivisions=6):
+    """Interpoluj punkty bez przekraczania zakresu sąsiednich pomiarów."""
+    unique = []
+    for x, y in points:
+        if unique and x <= unique[-1][0]:
+            # Przy jednakowym czasie przyjmij ostatni odczyt.
+            unique[-1] = (x, y)
+        else:
+            unique.append((x, y))
+    if len(unique) < 3:
+        return unique
+    widths = [unique[i + 1][0] - unique[i][0] for i in range(len(unique) - 1)]
+    slopes = [(unique[i + 1][1] - unique[i][1]) / widths[i] for i in range(len(widths))]
+    tangents = [slopes[0]]
+    for i in range(1, len(unique) - 1):
+        previous, following = slopes[i - 1], slopes[i]
+        if previous == 0 or following == 0 or (previous < 0) != (following < 0):
+            tangents.append(0.0)
+        else:
+            w1 = 2 * widths[i] + widths[i - 1]
+            w2 = widths[i] + 2 * widths[i - 1]
+            tangents.append((w1 + w2) / (w1 / previous + w2 / following))
+    tangents.append(slopes[-1])
+    result = [unique[0]]
+    for i, width in enumerate(widths):
+        x0, y0 = unique[i]
+        x1, y1 = unique[i + 1]
+        for step in range(1, subdivisions + 1):
+            if step == subdivisions:
+                result.append((x1, y1))
+                continue
+            t = step / subdivisions
+            y = ((2*t**3 - 3*t**2 + 1) * y0 + (t**3 - 2*t**2 + t) * width * tangents[i]
+                 + (-2*t**3 + 3*t**2) * y1 + (t**3 - t**2) * width * tangents[i + 1])
+            result.append((x0 + t * width, y))
+    return result
+
+
+def step_line(points):
+    """Stan utrzymuje się do kolejnego pomiaru, bez wartości pośrednich."""
+    if not points:
+        return []
+    result = [points[0]]
+    for x, y in points[1:]:
+        result.extend(((x, result[-1][1]), (x, y)))
+    return result
+
+
 class ApiHistory:
     """Ostatnie 600 próbek każdego urządzenia, bez zapisu na dysk."""
 
@@ -131,15 +198,17 @@ class ComparisonChart(ttk.LabelFrame):
     """Wspólna oś czasu i skala dla pomiarów WT-01 oraz WT-04."""
 
     DEVICES = (('wt_01_node', 'WT-01', '#087e78'),
-               ('wt_04_node', 'WT-04', '#b04eab'))
-    TITLE = 'Porównanie turbin • czas UTC'
+               ('wt_04_node', 'WT-04', '#8b5bb2'))
+    TITLE = '  Turbiny  /  ostatnie 20 s  '
     DEFAULT_PARAMETER = 'wind_speed_m_s'
     WINDOW = timedelta(seconds=20)
+    FRAME_INTERVAL_MS = 50
+    FADE_SECONDS = 0.3
     EXCLUDED_PARAMETERS = frozenset({'cabinet_door_open', 'grid_breaker_status',
                                      'raw_vibration_suppressed_for_bandwidth'})
 
-    def __init__(self, master, **kwargs):
-        super().__init__(master, text=self.TITLE, **kwargs)
+    def __init__(self, master, show_controls=True, **kwargs):
+        super().__init__(master, text=self.TITLE, style='Surface.TLabelframe', **kwargs)
         self.history = ApiHistory(metric_extractor=plottable_metrics)
         self.current = set()
         self.reported = set()
@@ -147,35 +216,46 @@ class ComparisonChart(ttk.LabelFrame):
         self.parameter_keys = []
         self.parameter_buttons = {}
         chart_style = ttk.Style(self)
-        chart_style.configure('Chart.Toolbutton', font=('Segoe UI', 9), padding=(2, 0),
-                              relief='raised', borderwidth=1)
-        chart_style.map('Chart.Toolbutton', relief=[('selected', 'sunken'), ('!selected', 'raised')])
+        chart_style.configure('Chart.Toolbutton', font=('Segoe UI', 9), padding=(3, 1),
+                              background='#edf5f4', foreground='#48666b',
+                              bordercolor='#dce9e7', lightcolor='#dce9e7', darkcolor='#dce9e7',
+                              relief='flat', borderwidth=1)
+        chart_style.map('Chart.Toolbutton', background=[('selected', '#087e78'), ('active', '#daeeea')],
+                        foreground=[('selected', '#ffffff')], relief=[('selected', 'flat')])
         self.selected_parameter = tk.StringVar(master=self, value='')
+        self._displayed_parameter = None
+        self._switch_started = None
+        self._visible = {}
+        self._fade_in = {}
+        self._fade_out = {}
         self._button_layout = None
         self.legend = {}
-        legend_row = ttk.Frame(self)
+        legend_row = ttk.Frame(self, style='Surface.TFrame')
+        self.legend_row = legend_row
         legend_row.pack(fill='x', padx=6)
         for column, (device_id, name, color) in enumerate(self.DEVICES):
             legend_row.columnconfigure(column, weight=1, uniform='legend')
-            label = ttk.Label(legend_row, text=f'{name}: oczekiwanie na dane', foreground=color)
+            label = ttk.Label(legend_row, text=f'{name}: oczekiwanie na dane',
+                              style='Surface.TLabel', foreground=color, font=('Segoe UI', 9))
             label.grid(row=0, column=column, sticky='w')
             self.legend[device_id] = label
-        self.button_frame = ttk.Frame(self)
-        self.button_frame.pack(fill='x', padx=6, pady=(2, 0))
+        self.button_frame = ttk.Frame(self, style='Surface.TFrame')
+        if show_controls:
+            self.button_frame.pack(fill='x', padx=6, pady=(2, 0))
         self.button_frame.bind('<Configure>', lambda event: self._layout_buttons(event.width))
-        self.parameter_title = ttk.Label(self, text='Wybierz parametr')
+        self.parameter_title = ttk.Label(self, text='Wybierz parametr', style='SurfaceMuted.TLabel')
         self.parameter_title.pack(anchor='w', padx=6)
-        self.canvas = tk.Canvas(self, background='white', highlightthickness=1,
-                                highlightbackground='#cbd5d5', height=100)
+        self._axis_font = font.Font(root=self, family='Segoe UI', size=8)
+        self.canvas = tk.Canvas(self, background=theme.CHART_BG, highlightthickness=0, height=100)
         self.canvas.pack(fill='both', expand=True, padx=6, pady=(0, 4))
         self.canvas.bind('<Configure>', lambda event: self.draw())
-        self._tick_timer = self.after(500, self._tick)
+        self._tick_timer = self.after(self.FRAME_INTERVAL_MS, self._tick)
         self.bind('<Destroy>', self._cancel_tick, add='+')
 
     def _tick(self):
         self._tick_timer = None
         self.draw()
-        self._tick_timer = self.after(500, self._tick)
+        self._tick_timer = self.after(self.FRAME_INTERVAL_MS, self._tick)
 
     def _cancel_tick(self, event):
         if event.widget is self and self._tick_timer is not None:
@@ -219,6 +299,14 @@ class ComparisonChart(ttk.LabelFrame):
         for record in selected:
             device_id = record['device_id']
             self.records[device_id] = record
+            if device_id in self.current:
+                missing = self.history.current_metrics.get(device_id, set()) - set(plottable_metrics(record))
+                if missing and device_id in self.history.samples:
+                    # Po przerwie w konkretnym parametrze nie łącz starej i nowej serii.
+                    cleaned = ((stamp, {key: value for key, value in metrics.items() if key not in missing})
+                               for stamp, metrics in self.history.samples[device_id])
+                    self.history.samples[device_id] = deque(
+                        ((stamp, metrics) for stamp, metrics in cleaned if metrics), maxlen=self.history.limit)
         self.history.update_records([record for record in selected if record['device_id'] in self.current])
         self._refresh()
 
@@ -234,6 +322,9 @@ class ComparisonChart(ttk.LabelFrame):
         for device_id, _, _ in self.DEVICES:
             keys.update(self.history.parameters(device_id))
             keys.update(plottable_metrics(self.records.get(device_id, {})))
+        forced = getattr(self, '_forced_parameter', None)
+        if forced is not None:
+            keys.add(forced)
         keys.difference_update(self.EXCLUDED_PARAMETERS)
         self.parameter_keys = sorted(keys, key=lambda key: (key != self.DEFAULT_PARAMETER, METRIC_LABELS.get(key, key)))
         for key in set(self.parameter_buttons) - keys:
@@ -243,8 +334,9 @@ class ComparisonChart(ttk.LabelFrame):
                 self.parameter_buttons[key] = ttk.Radiobutton(
                     self.button_frame, text=BUTTON_LABELS.get(key, METRIC_LABELS.get(key, key)),
                     style='Chart.Toolbutton', variable=self.selected_parameter, value=key,
-                    command=self.draw)
-        if self.selected_parameter.get() not in keys:
+                    command=self._select_parameter)
+        if (self.selected_parameter.get() not in keys and
+                not (getattr(self, '_allow_empty_selection', False) and not self.selected_parameter.get())):
             self.selected_parameter.set(self.DEFAULT_PARAMETER if self.DEFAULT_PARAMETER in keys
                                         else self.parameter_keys[0] if self.parameter_keys else '')
         self._layout_buttons()
@@ -265,42 +357,126 @@ class ComparisonChart(ttk.LabelFrame):
             self.legend[device_id].configure(text=f'{name}: {status}')
         self.draw()
 
+    def _select_parameter(self):
+        if self.selected_parameter.get() != self._displayed_parameter:
+            self._switch_started = animation_time()
+        else:
+            self._switch_started = None
+        self.draw()
+
     def draw(self):
         now = utc_now()
+        frame_time = animation_time()
         cutoff = now - self.WINDOW
         for device_id, samples in list(self.history.samples.items()):
             self.history.samples[device_id] = deque(
                 ((stamp, values) for stamp, values in samples if stamp >= cutoff),
                 maxlen=self.history.limit)
-        parameter = self.selected_parameter.get()
-        self.parameter_title.configure(text=METRIC_LABELS.get(parameter, parameter) if parameter else 'Brak parametrów')
-        self._draw_parameter(parameter, now)
+        requested = self.selected_parameter.get()
+        requested_group = getattr(self, '_requested_group', None)
+        displayed_group = getattr(self, '_displayed_group', None)
+        context_changed = requested != self._displayed_parameter or requested_group != displayed_group
+        switch_opacity = 1.0
+        if self._displayed_parameter is None:
+            self._displayed_parameter = requested
+            if hasattr(self, '_requested_group'):
+                self._displayed_group = requested_group
+                self._show_group()
+        elif context_changed:
+            if self._switch_started is None:
+                self._switch_started = frame_time
+            progress = (frame_time - self._switch_started) / self.FADE_SECONDS
+            if progress >= 1:
+                self._displayed_parameter = requested
+                if hasattr(self, '_requested_group'):
+                    self._displayed_group = requested_group
+                    self._show_group()
+                self._switch_started = None
+                self._visible.clear()
+                self._fade_in.clear()
+                self._fade_out.clear()
+            else:
+                switch_opacity = 1 - easing(progress)
+        else:
+            self._switch_started = None
+        parameter = self._displayed_parameter
+        self.parameter_title.configure(text=METRIC_LABELS.get(parameter, parameter) if parameter else '')
+        self._draw_parameter(parameter, now, frame_time, switch_opacity)
 
-    def _draw_parameter(self, parameter, now):
+    def _draw_parameter(self, parameter, now, frame_time, switch_opacity):
         c = self.canvas
         c.delete('all')
         width, height = c.winfo_width(), c.winfo_height()
         if width < 180 or height < 60:
             return
         start, end = now - self.WINDOW, now
+        group = getattr(self, '_displayed_group', None)
+        if group == ():
+            c.create_text(width / 2, height / 2, text='Wybierz kafelek, aby wyświetlić wykres',
+                          fill='#82979a', font=('Segoe UI', 10))
+            return
         series = [(device_id, color, [(stamp, value) for stamp, value in self.history.points(device_id, parameter)
                                      if start <= stamp <= end])
-                  for device_id, _, color in self.DEVICES if device_id in self.current]
-        points = [point for _, _, values in series for point in values]
+                  for device_id, _, color in self.DEVICES
+                  if device_id in self.current and parameter in self.history.current_metrics.get(device_id, ())
+                  and (group is None or device_id in group)]
+        active = {device_id: (color, values) for device_id, color, values in series if values}
+        selected_missing = group is not None and bool(group) and not active
+        if hasattr(self, '_update_title'):
+            self._update_title(active)
+        for device_id in self._visible.keys() - active.keys():
+            color, values, opacity = self._visible[device_id]
+            if (selected_missing or device_id not in self.current or
+                    parameter not in self.history.current_metrics.get(device_id, ())):
+                self._fade_out.pop(device_id, None)
+            else:
+                self._fade_out[device_id] = (frame_time, opacity, color, values)
+            self._fade_in.pop(device_id, None)
+        render_series = []
+        visible = {}
+        for device_id, (color, values) in active.items():
+            if device_id not in self._visible:
+                previous = self._fade_out.pop(device_id, None)
+                initial = 0.0 if previous is None else previous[1] * (1 - easing((frame_time - previous[0]) / self.FADE_SECONDS))
+                self._fade_in[device_id] = (frame_time, initial)
+            started, initial = self._fade_in.get(device_id, (frame_time - self.FADE_SECONDS, 1.0))
+            opacity = initial + (1 - initial) * easing((frame_time - started) / self.FADE_SECONDS)
+            if opacity >= 1:
+                self._fade_in.pop(device_id, None)
+            visible[device_id] = (color, values, opacity)
+            render_series.append((device_id, color, values, opacity * switch_opacity, False))
+        self._visible = visible
+        for device_id, (started, initial, color, values) in list(self._fade_out.items()):
+            progress = (frame_time - started) / self.FADE_SECONDS
+            values = [(stamp, value) for stamp, value in values if start <= stamp <= end]
+            if (selected_missing or device_id not in self.current or
+                    parameter not in self.history.current_metrics.get(device_id, ()) or
+                    progress >= 1 or not values):
+                self._fade_out.pop(device_id, None)
+                continue
+            render_series.append((device_id, color, values, initial * (1 - easing(progress)) * switch_opacity, True))
+        points = [point for _, _, values, _, _ in render_series for point in values]
         left, right, top, bottom = 70, width - 25, 15, height - 32
+        categorical = any(isinstance(value, (bool, str)) for _, value in points)
+        def display(value):
+            return 'Tak' if value is True else 'Nie' if value is False else str(value)
+        if categorical:
+            label_width = max(self._axis_font.measure(display(value)) for _, value in points)
+            left = min(max(left, label_width + 18), max(left, int(width * 0.35)))
         span = self.WINDOW.total_seconds()
         for i in range(3):
             frac = i / 2
             stamp = start + timedelta(seconds=frac * span)
             fmt = '%d.%m %H:%M:%S' if start.date() != end.date() else '%H:%M:%S'
-            c.create_text(left + frac * (right - left), bottom + 8, text=stamp.strftime(fmt), anchor='n', fill='#526263')
-        c.create_line(left, top, left, bottom, right, bottom, fill='#728a8a')
+            c.create_text(left + frac * (right - left), bottom + 8, text=stamp.strftime(fmt), anchor='n', fill='#789096', font=('Segoe UI', 8))
+        c.create_line(left, top, left, bottom, right, bottom, fill='#c7d9d9')
+        if not active:
+            selected_device = group[0] if group and len(group) == 1 else None
+            name = next((label for key, label, _ in self.DEVICES if key == selected_device), None)
+            message = f'Brak aktualnych danych: {name}' if selected_missing and name else 'Brak aktualnych danych'
+            c.create_text(width / 2, height / 2, text=message, fill='#82979a', font=('Segoe UI', 10))
         if not points:
-            c.create_text(width / 2, height / 2, text='Brak aktualnych danych', fill='#526263')
             return
-        categorical = any(isinstance(value, (bool, str)) for _, value in points)
-        def display(value):
-            return 'Tak' if value is True else 'Nie' if value is False else str(value)
         states = sorted({display(value) for _, value in points}) if categorical else []
         scale = 1.0 if categorical else max(abs(float(point[1])) for point in points) or 1.0
         def normalized(value):
@@ -316,28 +492,126 @@ class ComparisonChart(ttk.LabelFrame):
             ticks = [((i - ymin) / (ymax - ymin), state) for i, state in enumerate(states)]
         for frac, label in ticks:
             y = bottom - frac * (bottom - top)
-            c.create_line(left, y, right, y, fill='#e3eaea')
-            c.create_text(left - 8, y, text=label, anchor='e', fill='#526263', width=left - 12)
-        for device_id, color, values in series:
+            c.create_line(left, y, right, y, fill='#e4eeee')
+            c.create_text(left - 8, y, text=label, anchor='e', fill='#789096', width=left - 12, font=('Segoe UI', 8))
+        for device_id, color, values, opacity, fading in render_series:
+            color = fade_color(color, theme.CHART_BG, opacity)
+            tags = ('fading_series',) if fading else (device_id,)
             coords = []
             for stamp, value in values:
                 x = left + ((stamp - start).total_seconds() / span if span else .5) * (right - left)
                 y = bottom - (normalized(value) - ymin) / (ymax - ymin) * (bottom - top)
-                coords.extend((x, y))
-            if len(values) > 1:
-                c.create_line(*coords, fill=color, width=2, tags=(device_id,))
-            elif values:
-                x, y = coords
-                c.create_oval(x-4, y-4, x+4, y+4, fill=color, outline='', tags=(device_id,))
+                coords.append((x, y))
+            if len(coords) > 1:
+                if categorical:
+                    coords = step_line(coords)
+                else:
+                    coords = smooth_line(coords)
+                flat_coords = [coordinate for point in coords for coordinate in point]
+                if len(coords) > 1:
+                    c.create_line(*flat_coords, fill=color, width=2, tags=tags,
+                                  dash=(4, 3) if fading else ())
+                else:
+                    x, y = coords[0]
+                    c.create_oval(x-4, y-4, x+4, y+4, fill=color, outline='', tags=tags)
+            elif coords:
+                x, y = coords[0]
+                c.create_oval(x-4, y-4, x+4, y+4, fill=color, outline='', tags=tags)
 
 
 class SubstationChart(ComparisonChart):
     """Wykres bieżących pomiarów stacji transformatorowej."""
 
-    DEVICES = (('substation_gw', 'Stacja transformatorowa', '#2865a5'),)
-    TITLE = 'Stacja transformatorowa • czas UTC'
+    DEVICES = (('substation_gw', 'Stacja transformatorowa', '#346fa4'),)
+    TITLE = '  Stacja transformatorowa  /  ostatnie 20 s  '
     DEFAULT_PARAMETER = 'total_farm_power_mw'
     EXCLUDED_PARAMETERS = frozenset()
+
+
+class TelemetryChart(ComparisonChart):
+    """Jeden wykres: porównanie turbin albo wybrane inne urządzenie."""
+
+    DEVICES = (('wt_01_node', 'WT-01', '#087e78'),
+               ('wt_04_node', 'WT-04', '#8b5bb2'),
+               ('substation_gw', 'Stacja transformatorowa', '#346fa4'))
+    EXCLUDED_PARAMETERS = frozenset()
+    TURBINES = ('wt_01_node', 'wt_04_node')
+    TITLE = '  Wykres  '
+
+    def __init__(self, master, **kwargs):
+        self._requested_group = ()
+        self._displayed_group = ()
+        self._forced_parameter = None
+        self._allow_empty_selection = True
+        super().__init__(master, show_controls=False, **kwargs)
+        self._show_group()
+
+    def register_device(self, device_id, name):
+        if any(key == device_id for key, _, _ in self.DEVICES):
+            return
+        color = '#b06d36'
+        self.DEVICES = (*self.DEVICES, (device_id, name, color))
+        self.legend[device_id] = ttk.Label(self.legend_row, text=f'{name}: oczekiwanie na dane',
+                                           style='Surface.TLabel', foreground=color,
+                                           font=('Segoe UI', 9))
+
+    def select_plots(self, device_ids, parameter):
+        group = tuple(device_ids)
+        if len(group) == 2 and set(group) == set(self.TURBINES):
+            group = self.TURBINES
+        self._forced_parameter = parameter or None
+        self._requested_group = group
+        self.selected_parameter.set(parameter or '')
+        now = utc_now()
+        available = any(device_id in self.current and
+                        parameter in self.history.current_metrics.get(device_id, ()) and
+                        any(now - self.WINDOW <= stamp <= now for stamp, _ in self.history.points(device_id, parameter))
+                        for device_id in group)
+        if (not available and group) or not self._visible:
+            self._displayed_parameter = parameter or ''
+            self._displayed_group = self._requested_group
+            self._switch_started = None
+            self._visible.clear()
+            self._fade_in.clear()
+            self._fade_out.clear()
+            self._show_group()
+        elif parameter and parameter == self._displayed_parameter and group != self._displayed_group:
+            # Zmiana liczby turbin nie wygasza serii, która pozostaje włączona.
+            self._displayed_group = group
+            self._switch_started = None
+            self._show_group()
+        elif ((parameter or '') != self._displayed_parameter or self._requested_group != self._displayed_group):
+            self._switch_started = animation_time()
+        self.draw()
+
+    def _show_group(self):
+        for column in range(len(self.DEVICES)):
+            self.legend_row.columnconfigure(column, weight=0, uniform='')
+        for label in self.legend.values():
+            label.grid_remove()
+        for column, device_id in enumerate(self._displayed_group):
+            if device_id in self.legend:
+                self.legend_row.columnconfigure(column, weight=1, uniform='legend')
+                self.legend[device_id].grid(row=0, column=column, sticky='w')
+        self._update_title({})
+
+    def _update_title(self, active):
+        displayed = tuple(device for device in self._displayed_group if device in active)
+        if not displayed and len(self._displayed_group) == 1:
+            displayed = self._displayed_group
+        if set(displayed) == set(self.TURBINES):
+            name = 'Turbiny WT-01 i WT-04'
+        elif len(displayed) == 1:
+            device_id = displayed[0]
+            if device_id in self.TURBINES:
+                name = 'Turbina WT-01' if device_id == 'wt_01_node' else 'Turbina WT-04'
+            else:
+                name = next((label for key, label, _ in self.DEVICES if key == device_id), device_id)
+        else:
+            name = 'Wykres'
+        text = f'  {name}  '
+        if self.cget('text') != text:
+            self.configure(text=text)
 
 
 class ApiCharts(ttk.Frame):

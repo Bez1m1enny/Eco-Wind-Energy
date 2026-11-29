@@ -53,9 +53,8 @@ class ApiDeviceViewTests(unittest.TestCase):
         self.app.update_idletasks()
 
     def freshness(self):
-        table = self.app.api_table
-        column = list(table['columns']).index('freshness')
-        return {item: table.item(item, 'values')[column] for item in table.get_children()}
+        return {device: card.freshness.get().capitalize()
+                for device, card in self.app.device_cards.items()}
 
     def test_live_and_archived_records_survive_refresh_and_failure(self):
         wt = sample('wt_01_node', True, '2026-11-28T16:22:01Z')

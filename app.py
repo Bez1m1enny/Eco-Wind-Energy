@@ -6,7 +6,9 @@ import threading
 import time
 
 from telemetry_api import fetch_telemetry, load_archived_telemetry
-from api_charts import ComparisonChart, SubstationChart
+from api_charts import TelemetryChart
+from telemetry_tiles import DeviceCard, device_title
+import ui_theme as theme
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
 
@@ -22,7 +24,7 @@ class EcoWindApp(tk.Tk):
         super().__init__()
         self.title('Eco-Wind · symulator telemetrii farmy')
         self.geometry('1400x850')
-        self.minsize(1000, 720)
+        self.minsize(1000, 760)
         self.farm = Farm(count=40, seed=123)
         self.running = False
         self.timer = None
@@ -40,6 +42,11 @@ class EcoWindApp(tk.Tk):
         self.api_manual_pending = False
         self.api_records = {item['device_id']: item for item in load_archived_telemetry()}
         self.api_current_ids = set()
+        self.selected_device = None
+        self.selected_metric = None
+        self.selected_tiles = set()
+        self._json_device = None
+        self._json_text = None
         self.api_last_time = None
         self.api_timer = None
         self.api_poll_timer = None
@@ -49,7 +56,7 @@ class EcoWindApp(tk.Tk):
         self.telemetry_error = None
         self.closing = False
         self._build()
-        self.api_refresh_table()
+        self.api_refresh_cards()
         self.step()  # Przygotuj początkowy krok symulacji MQTT.
         self.poll_mqtt()
         self.api_request()
@@ -59,80 +66,113 @@ class EcoWindApp(tk.Tk):
         self.protocol('WM_DELETE_WINDOW', self.close)
 
     def _build(self):
-        style = ttk.Style(self)
-        if 'clam' in style.theme_names():
-            style.theme_use('clam')
-        style.configure('.', font=('Segoe UI', 10))
-        style.configure('Title.TLabel', font=('Segoe UI', 18, 'bold'), foreground='#113e40')
-        style.configure('Metric.TLabel', font=('Segoe UI', 11, 'bold'))
-        style.configure('Treeview', rowheight=25)
-        style.configure('Treeview.Heading', font=('Segoe UI', 10, 'bold'))
-        style.configure('Accent.TButton', font=('Segoe UI', 10, 'bold'))
-        top = ttk.Frame(self, padding=(18, 12, 18, 5))
+        theme.configure(self)
+        top = ttk.Frame(self, style='Header.TFrame', padding=(24, 12, 24, 10))
         top.pack(fill='x')
-        ttk.Label(top, text='Eco-Wind  /  symulator telemetrii', style='Title.TLabel').pack(anchor='w')
-        ttk.Label(top, text='Dane z API i symulacja telemetrii dla MQTT').pack(anchor='w', pady=(2, 0))
+        title_row = ttk.Frame(top, style='Header.TFrame')
+        title_row.pack(fill='x')
+        brand = ttk.Frame(title_row, style='Header.TFrame')
+        brand.pack(side='left')
+        ttk.Label(brand, text='ECO-WIND  /  CENTRUM TELEMETRII', style='Eyebrow.TLabel').pack(anchor='w')
+        ttk.Label(brand, text='Przegląd farmy', style='Brand.TLabel').pack(anchor='w')
+        ttk.Label(title_row, text='API  /  MQTT  /  SCENARIUSZ 7', style='HeaderMuted.TLabel').pack(side='right', anchor='s')
+        status_row = ttk.Frame(self, padding=(24, 4, 24, 0))
+        status_row.pack(fill='x')
         self.api_anomaly_summary = tk.StringVar(value='Anomalie API: oczekiwanie na dane.')
-        self.api_anomaly_label = ttk.Label(top, textvariable=self.api_anomaly_summary,
+        self.api_anomaly_label = ttk.Label(status_row, textvariable=self.api_anomaly_summary,
                                            foreground='#775500', wraplength=1250)
-        self.api_anomaly_label.pack(anchor='w', pady=(5, 0))
+        self.api_anomaly_label.pack(anchor='w')
         self.telemetry_status = tk.StringVar(value='')
-        ttk.Label(top, textvariable=self.telemetry_status, foreground='#a32424',
-                  wraplength=1250).pack(anchor='w')
+        error_label = ttk.Label(status_row, textvariable=self.telemetry_status, foreground='#a32424',
+                                wraplength=1250)
+        def show_telemetry_error(*_):
+            if self.telemetry_status.get():
+                error_label.pack(anchor='w')
+            else:
+                error_label.pack_forget()
+        self.telemetry_status.trace_add('write', show_telemetry_error)
         self.notebook = ttk.Notebook(self)
-        self.notebook.pack(fill='both', expand=True, padx=18, pady=(6, 12))
-        api_page = ttk.Frame(self.notebook, padding=10)
-        mqtt_page = ttk.Frame(self.notebook, padding=10)
+        self.notebook.pack(fill='both', expand=True, padx=20, pady=(6, 12))
+        api_page = ttk.Frame(self.notebook, padding=(10, 9, 10, 8))
+        mqtt_page = ttk.Frame(self.notebook, padding=(12, 10, 12, 8))
         self.notebook.add(api_page, text='Telemetria API')
         self.notebook.add(mqtt_page, text='Połączenie MQTT')
         self._api_page(api_page)
+        for record in self.api_records.values():
+            self.api_charts.register_device(record['device_id'], device_title(record['device_id'], record))
         self.api_charts.seed_devices(self.api_records.values())
-        self.substation_chart.seed_devices(self.api_records.values())
         self._mqtt_page(mqtt_page)
 
     def _api_page(self, page):
         toolbar = ttk.Frame(page)
-        toolbar.pack(fill='x', pady=(0, 8))
-        ttk.Button(toolbar, text='Odśwież', command=self.api_request).pack(side='left')
+        toolbar.pack(fill='x', pady=(0, 7))
+        ttk.Button(toolbar, text='↻  Odśwież', style='Accent.TButton', command=self.api_request).pack(side='left')
         self.api_status = tk.StringVar(value='Dane archiwalne • oczekiwanie na odpowiedź serwera' if self.api_records else 'Brak danych • oczekiwanie na odpowiedź serwera')
-        ttk.Label(toolbar, textvariable=self.api_status, wraplength=1050).pack(side='left', padx=12)
-        split = ttk.Panedwindow(page, orient='horizontal')
-        split.pack(fill='both', expand=True)
-        left, right = ttk.Frame(split), ttk.Frame(split)
-        split.add(left, weight=3)
-        split.add(right, weight=2)
-        table_frame = ttk.Frame(left)
-        table_frame.pack(fill='x')
-        self.api_table = ttk.Treeview(table_frame, columns=('name', 'freshness', 'mode', 'anomaly', 'timestamp'), show='headings', selectmode='browse', height=3)
-        for key, title, width in [('name', 'Urządzenie', 280), ('freshness', 'Dane', 100), ('mode', 'Tryb pracy', 110), ('anomaly', 'Anomalia', 90), ('timestamp', 'Czas pomiaru', 200)]:
-            self.api_table.heading(key, text=title)
-            self.api_table.column(key, width=width)
-        bar = ttk.Scrollbar(table_frame, orient='vertical', command=self.api_table.yview)
-        self.api_table.configure(yscrollcommand=bar.set)
-        bar.pack(side='right', fill='y')
-        self.api_table.pack(fill='x', expand=True)
-        self.api_table.bind('<<TreeviewSelect>>', self.api_detail)
-        charts_frame = ttk.Frame(left)
-        charts_frame.pack(fill='both', expand=True)
-        charts_frame.columnconfigure(0, weight=1)
-        charts_frame.rowconfigure((0, 1), weight=1, uniform='charts')
-        self.api_charts = ComparisonChart(charts_frame, padding=(0, 2, 4, 0))
-        self.api_charts.grid(row=0, column=0, sticky='nsew')
-        self.substation_chart = SubstationChart(charts_frame, padding=(0, 2, 4, 0))
-        self.substation_chart.grid(row=1, column=0, sticky='nsew')
-        ttk.Label(right, text='Parametry urządzenia', style='Metric.TLabel').pack(anchor='w')
-        metrics_frame = ttk.Frame(right)
-        metrics_frame.pack(fill='both', expand=True)
-        self.api_metrics = ttk.Treeview(metrics_frame, columns=('name', 'value'), show='headings', height=8)
-        self.api_metrics.heading('name', text='Parametr')
-        self.api_metrics.heading('value', text='Wartość')
-        metrics_scroll = ttk.Scrollbar(metrics_frame, orient='vertical', command=self.api_metrics.yview)
-        self.api_metrics.configure(yscrollcommand=metrics_scroll.set)
-        metrics_scroll.pack(side='right', fill='y')
-        self.api_metrics.pack(fill='both', expand=True)
-        ttk.Label(right, text='Dane urządzenia • JSON', style='Metric.TLabel').pack(anchor='w', pady=(8, 0))
-        self.api_json = tk.Text(right, height=10, wrap='word', state='disabled')
+        ttk.Label(toolbar, textvariable=self.api_status, style='Muted.TLabel', wraplength=1050).pack(side='left', padx=12)
+        heading = ttk.Frame(page)
+        heading.pack(fill='x', pady=(0, 4))
+        ttk.Label(heading, text='Urządzenia i parametry', style='Metric.TLabel').pack(side='left')
+        ttk.Label(heading, text='Wybierz kafelek, aby zobaczyć wykres', style='Muted.TLabel').pack(side='right')
+        tiles_container = ttk.Frame(page)
+        tiles_container.pack(fill='x', pady=(0, 8))
+        self.tiles_canvas = tk.Canvas(tiles_container, height=300, background=theme.BACKGROUND, highlightthickness=0)
+        self.tiles_scrollbar = ttk.Scrollbar(tiles_container, orient='vertical', command=self.tiles_canvas.yview)
+        self.tiles_canvas.configure(yscrollcommand=self._show_tiles_scrollbar)
+        self.tiles_canvas.pack(side='left', fill='x', expand=True)
+        self.tiles_frame = ttk.Frame(self.tiles_canvas)
+        self.tiles_window = self.tiles_canvas.create_window((0, 0), window=self.tiles_frame, anchor='nw')
+        self.tiles_frame.columnconfigure((0, 1, 2), weight=1, uniform='devices')
+        self.tiles_frame.bind('<Configure>', lambda event: self.tiles_canvas.configure(scrollregion=self.tiles_canvas.bbox('all')))
+        self.tiles_canvas.bind('<Configure>', lambda event: self.tiles_canvas.itemconfigure(self.tiles_window, width=event.width))
+        for widget in (self.tiles_canvas, self.tiles_frame):
+            widget.bind('<MouseWheel>', self._scroll_tiles)
+            widget.bind('<Button-4>', self._scroll_tiles)
+            widget.bind('<Button-5>', self._scroll_tiles)
+        self.device_cards = {}
+
+        lower = ttk.Frame(page)
+        lower.pack(fill='both', expand=True)
+        lower.columnconfigure(0, weight=7, uniform='lower')
+        lower.columnconfigure(1, weight=3, uniform='lower', minsize=300)
+        lower.rowconfigure(0, weight=1)
+        self.api_charts = TelemetryChart(lower, padding=(9, 4, 9, 5))
+        self.api_charts.grid(row=0, column=0, sticky='nsew', padx=(0, 4))
+        json_card = ttk.Frame(lower, style='Surface.TFrame', padding=(12, 8, 12, 10))
+        json_card.grid(row=0, column=1, sticky='nsew', padx=(4, 0))
+        ttk.Label(json_card, text='Dane urządzenia  /  JSON', style='SurfaceTitle.TLabel').pack(anchor='w')
+        self.json_device_label = ttk.Label(json_card, text='Wybierz urządzenie', style='SurfaceMuted.TLabel')
+        self.json_device_label.pack(anchor='w', pady=(0, 6))
+        json_body = ttk.Frame(json_card, style='Surface.TFrame')
+        json_body.pack(fill='both', expand=True)
+        json_scroll = ttk.Scrollbar(json_body, orient='vertical')
+        json_scroll.pack(side='right', fill='y')
+        self.api_json = tk.Text(json_body, height=1, width=30, wrap='word', state='disabled',
+                                background='#17323a', foreground='#d8eeea', insertbackground='#ffffff',
+                                selectbackground='#316c68', relief='flat', borderwidth=0,
+                                padx=12, pady=10, font=('Consolas', 9), yscrollcommand=json_scroll.set)
+        json_scroll.configure(command=self.api_json.yview)
         self.api_json.pack(fill='both', expand=True)
+
+    def _show_tiles_scrollbar(self, first, last):
+        self.tiles_scrollbar.set(first, last)
+        if float(first) <= 0 and float(last) >= 1:
+            self.tiles_scrollbar.pack_forget()
+        elif not self.tiles_scrollbar.winfo_manager():
+            self.tiles_scrollbar.pack(side='right', fill='y', before=self.tiles_canvas)
+
+    def _scroll_tiles(self, event):
+        if self.tiles_canvas.yview() == (0.0, 1.0):
+            return
+        if event.num == 4:
+            steps = -1
+        elif event.num == 5:
+            steps = 1
+        elif event.delta:
+            steps = (-1 if event.delta > 0 else 1) * max(1, abs(event.delta) // 120)
+        else:
+            return
+        self.tiles_canvas.yview_scroll(steps, 'units')
+        return 'break'
 
     def api_request(self, scheduled=False):
         if self.api_busy:
@@ -173,7 +213,6 @@ class EcoWindApp(tk.Tk):
                 self.telemetry_worker.record_error(error)
                 self.update_api_anomaly_summary(None)
                 self.api_charts.mark_unavailable()
-                self.substation_chart.mark_unavailable()
                 self.api_current_ids = set()
                 last = self.api_last_time or 'brak'
                 self.api_status.set(f'Dane archiwalne • ostatni zestaw: {last} • {error}' if self.api_records else f'Brak danych • {error}')
@@ -181,8 +220,9 @@ class EcoWindApp(tk.Tk):
                 self.telemetry_worker.submit(payload)
                 self.update_api_anomaly_summary(payload['data'])
                 self.record_api_anomalies(payload['data'])
+                for record in payload['data']:
+                    self.api_charts.register_device(record['device_id'], device_title(record['device_id'], record))
                 self.api_charts.update_records(payload['data'])
-                self.substation_chart.update_records(payload['data'])
                 self.api_current_ids = {item['device_id'] for item in payload['data']}
                 self.api_records.update({item['device_id']: item for item in payload['data']})
                 self.api_last_time = str(payload.get('generated_at') or 'brak')
@@ -192,7 +232,7 @@ class EcoWindApp(tk.Tk):
                     self.api_status.set(f'Serwer nie zwrócił urządzeń • pokazano dane archiwalne • {self.api_last_time}')
                 else:
                     self.api_status.set(f'Brak urządzeń • {self.api_last_time}')
-            self.api_refresh_table()
+            self.api_refresh_cards()
             if self.api_manual_pending:
                 self.api_manual_pending = False
                 self.api_request()
@@ -262,62 +302,98 @@ class EcoWindApp(tk.Tk):
         self.api_anomaly_summary.set(message)
         self.api_anomaly_label.configure(foreground=color)
 
-    def api_refresh_table(self):
-        selected = self.api_table.selection()
-        self.api_table.delete(*self.api_table.get_children())
-        for device_id, item in self.api_records.items():
-            anomaly = item.get('is_anomaly')
-            freshness = 'Aktualny' if device_id in self.api_current_ids else 'Archiwalny'
-            self.api_table.insert('', 'end', iid=device_id, values=(item.get('device_name', device_id), freshness, item.get('operation_mode', '—'), 'Tak' if anomaly is True else 'Nie' if anomaly is False else '—', item.get('timestamp', '—')))
-        choice = selected[0] if selected and selected[0] in self.api_records else next(iter(self.api_records), None)
-        if choice:
-            self.api_table.selection_set(choice)
+    def api_refresh_cards(self):
+        if self.selected_device not in self.api_records:
+            self.selected_device = next(iter(self.api_records), None)
+        valid = {(device_id, metric) for device_id, metric in self.selected_tiles
+                 if device_id in self.api_records and metric in self.api_records[device_id].get('metrics', {})}
+        if valid != self.selected_tiles:
+            self.selected_tiles = valid
+            self._update_chart_selection()
+        for index, (device_id, record) in enumerate(self.api_records.items()):
+            if device_id not in self.device_cards:
+                self.device_cards[device_id] = DeviceCard(self.tiles_frame, device_id,
+                                                          self.select_metric, self.select_device,
+                                                          self._scroll_tiles)
+            card = self.device_cards[device_id]
+            card.grid(row=index // 3, column=index % 3, sticky='nsew', padx=3, pady=2)
+            metric = next((key for device, key in self.selected_tiles if device == device_id), None)
+            card.update_record(record, device_id in self.api_current_ids, metric)
         self.api_detail()
 
-    def api_detail(self, event=None):
-        selection = self.api_table.selection()
-        record = self.api_records.get(selection[0], {}) if selection else {}
-        labels = {
-            'wind_speed_m_s': 'Prędkość wiatru (m/s)', 'rotor_rpm': 'Obroty wirnika (obr./min)',
-            'active_power_mw': 'Moc czynna (MW)', 'blade_pitch_deg': 'Kąt łopat (°)',
-            'gearbox_oil_temp_c': 'Temperatura oleju przekładni (°C)',
-            'tinyml_quantized_int8_anomaly_score': 'Wynik anomalii TinyML',
-            'raw_vibration_suppressed_for_bandwidth': 'Surowe drgania pominięte',
-            'grid_breaker_status': 'Stan wyłącznika sieciowego',
-            'cabinet_door_open': 'Otwarte drzwi szafy',
-            'total_farm_power_mw': 'Moc farmy (MW)', 'connected_turbines_online': 'Turbiny online',
-            'radio_link_utilization_kbps': 'Wykorzystanie łącza (kb/s)',
-            'peer_connection_attempts_min': 'Próby połączenia (1/min)',
-        }
-        self.api_metrics.delete(*self.api_metrics.get_children())
-        if record:
-            mode = record.get('operation_mode')
-            anomaly = record.get('is_anomaly')
-            self.api_metrics.insert('', 'end', values=('Tryb pracy', mode if mode is not None else '—'))
-            self.api_metrics.insert('', 'end', values=('Anomalia', 'Tak' if anomaly is True else 'Nie' if anomaly is False else '—'))
-        for key, value in record.get('metrics', {}).items():
-            display = '—' if value is None else 'Tak' if value is True else 'Nie' if value is False else str(value)
-            self.api_metrics.insert('', 'end', values=(labels.get(key, key), display))
+    def select_device(self, device_id):
+        if device_id not in self.api_records:
+            return
+        self.selected_device = device_id
+        self.api_detail()
+
+    def select_metric(self, device_id, metric):
+        record = self.api_records.get(device_id)
+        if not record or metric not in record.get('metrics', {}):
+            return
+        self.selected_device = device_id
+        tile = (device_id, metric)
+        if tile in self.selected_tiles:
+            self.selected_tiles.remove(tile)
+        elif (self.selected_tiles and metric == self.selected_metric and
+              device_id in self.api_charts.TURBINES and
+              all(existing in self.api_charts.TURBINES for existing, _ in self.selected_tiles)):
+            self.selected_tiles.add(tile)
+        else:
+            self.selected_tiles = {tile}
+        self._update_chart_selection()
+        for key, card in self.device_cards.items():
+            selected = next((value for device, value in self.selected_tiles if device == key), None)
+            card.update_record(self.api_records[key], key in self.api_current_ids,
+                               selected)
+        self.api_detail()
+
+    def _update_chart_selection(self):
+        if not self.selected_tiles:
+            self.selected_metric = None
+            self.api_charts.select_plots((), None)
+            return
+        self.selected_metric = next(iter(self.selected_tiles))[1]
+        order = {key: index for index, key in enumerate(self.api_records)}
+        devices = tuple(sorted((device for device, _ in self.selected_tiles), key=lambda key: order.get(key, 0)))
+        self.api_charts.select_plots(devices, self.selected_metric)
+
+    def api_detail(self):
+        record = self.api_records.get(self.selected_device, {})
+        self.json_device_label.configure(text=device_title(self.selected_device, record) if record else 'Wybierz urządzenie')
+        text = json.dumps(record, ensure_ascii=False, indent=2)
+        if text == self._json_text and self._json_device == self.selected_device:
+            return
+        scroll = self.api_json.yview()[0] if self._json_device == self.selected_device else 0.0
         self.api_json.configure(state='normal')
         self.api_json.delete('1.0', 'end')
-        self.api_json.insert('1.0', json.dumps(record, ensure_ascii=False, indent=2))
+        self.api_json.insert('1.0', text)
         self.api_json.configure(state='disabled')
+        self.api_json.yview_moveto(scroll)
+        self._json_text, self._json_device = text, self.selected_device
 
     def _mqtt_page(self, page):
-        ttk.Label(page, text='Wysyłka symulowanej telemetrii do MQTT', style='Metric.TLabel').pack(anchor='w')
+        ttk.Label(page, text='Symulacja i połączenie', style='Metric.TLabel').pack(anchor='w')
+        ttk.Label(page, text='Steruj generowaniem danych i skonfiguruj połączenie z brokerem MQTT.',
+                  style='Muted.TLabel').pack(anchor='w', pady=(2, 3))
         controls = ttk.LabelFrame(page, text='Generowanie danych symulowanych', padding=8)
-        controls.pack(fill='x', pady=(6, 8))
+        controls.pack(fill='x', pady=(4, 8))
         ttk.Button(controls, text='Jeden krok', command=self.step).pack(side='left')
-        self.run_button = ttk.Button(controls, text='▶▶  Start automatyczny', command=self.toggle_run)
+        self.run_button = ttk.Button(controls, text='▶▶  Start automatyczny', style='Accent.TButton', command=self.toggle_run)
         self.run_button.pack(side='left', padx=6)
         self.delay = tk.StringVar(value='1 s')
         ttk.Combobox(controls, textvariable=self.delay, values=['0,5 s', '1 s', '2 s', '5 s'], state='readonly', width=6).pack(side='left')
         ttk.Button(controls, text='Reset symulacji', command=self.reset).pack(side='left', padx=6)
         ttk.Button(controls, text='Zapisz wyniki…', command=self.save).pack(side='left')
         self.status = tk.StringVar(value='Dane są generowane przez symulator.')
-        ttk.Label(page, textvariable=self.status, wraplength=1100).pack(anchor='w', pady=(0, 6))
-        form = ttk.LabelFrame(page, text='Broker MQTT', padding=12)
-        form.pack(fill='x', anchor='nw')
+        ttk.Label(page, textvariable=self.status, style='Muted.TLabel', wraplength=1100).pack(anchor='w', pady=(0, 5))
+        body = ttk.Frame(page)
+        body.pack(fill='both', expand=True)
+        side = ttk.Frame(body, style='Surface.TFrame', padding=(16, 14, 16, 14), width=300)
+        side.pack(side='right', fill='y', padx=(12, 0))
+        side.pack_propagate(False)
+        form = ttk.LabelFrame(body, text='Konfiguracja brokera MQTT', padding=12)
+        form.pack(side='left', fill='both', expand=True, anchor='nw')
         self.mqtt_host = tk.StringVar()
         self.mqtt_port = tk.StringVar(value='8883')
         self.mqtt_tls = tk.BooleanVar(value=True)
@@ -344,20 +420,23 @@ class EcoWindApp(tk.Tk):
             ttk.Entry(form, textvariable=var, width=58).grid(row=row, column=1, sticky='ew', pady=4)
             ttk.Button(form, text='Wybierz…', command=lambda v=var: self.choose_mqtt_file(v)).grid(row=row, column=2, padx=(8, 0), pady=4)
         form.columnconfigure(1, weight=1)
-        actions = ttk.Frame(page)
-        actions.pack(fill='x')
+        ttk.Label(side, text='Połączenie', style='SurfaceTitle.TLabel').pack(anchor='w', pady=(0, 4))
+        ttk.Label(side, text='Stan brokera i wysyłki', style='SurfaceMuted.TLabel').pack(anchor='w', pady=(0, 12))
+        actions = ttk.Frame(side, style='Surface.TFrame')
+        actions.pack(fill='x', pady=(0, 8))
         self.mqtt_connect_button = ttk.Button(actions, text='Połącz', style='Accent.TButton', command=self.connect_mqtt)
         self.mqtt_connect_button.pack(side='left', padx=(0, 6))
         self.mqtt_disconnect_button = ttk.Button(actions, text='Rozłącz', command=self.disconnect_mqtt, state='disabled')
         self.mqtt_disconnect_button.pack(side='left')
         self.mqtt_status = tk.StringVar(value='Rozłączono. Podaj konfigurację i kliknij „Połącz”.')
-        ttk.Label(page, textvariable=self.mqtt_status, wraplength=1100).pack(anchor='w', pady=(12, 4))
+        ttk.Label(side, textvariable=self.mqtt_status, style='Surface.TLabel', wraplength=265, justify='left').pack(anchor='w', pady=(10, 6))
         self.mqtt_delivery = tk.StringVar(value='Wysyłka rozpocznie się przy kolejnym kroku po połączeniu.')
-        ttk.Label(page, textvariable=self.mqtt_delivery, wraplength=1100).pack(anchor='w')
+        ttk.Label(side, textvariable=self.mqtt_delivery, style='SurfaceMuted.TLabel', wraplength=265, justify='left').pack(anchor='w', pady=(0, 8))
         self.mqtt_ack = tk.StringVar(value='Zarejestrowane potwierdzenia brokera: 0; odrzucone: 0 (liczniki orientacyjne).')
-        ttk.Label(page, textvariable=self.mqtt_ack, wraplength=1100).pack(anchor='w', pady=(4, 0))
+        ttk.Label(side, textvariable=self.mqtt_ack, style='SurfaceMuted.TLabel', wraplength=265, justify='left').pack(anchor='w', pady=(4, 8))
         self.mqtt_rejection = tk.StringVar(value='Odrzucenia przez broker: brak zarejestrowanych.')
-        ttk.Label(page, textvariable=self.mqtt_rejection, wraplength=1100, foreground='#a32424').pack(anchor='w', pady=(4, 0))
+        ttk.Label(side, textvariable=self.mqtt_rejection, style='Surface.TLabel', wraplength=265,
+                  foreground='#a32424', justify='left').pack(anchor='w', pady=(4, 0))
 
     def choose_mqtt_file(self, variable):
         path = filedialog.askopenfilename(title='Wybierz plik certyfikatu lub klucza', parent=self)

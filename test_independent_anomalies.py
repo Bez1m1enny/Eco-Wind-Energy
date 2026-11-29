@@ -50,9 +50,9 @@ class IndependentAnomalyTests(unittest.TestCase):
         return [(call.args[2], call.args[3]) for call in self.logger.call_args_list]
 
     def row_anomalies(self):
-        table = self.app.api_table
-        col = list(table['columns']).index('anomaly')
-        return {iid: table.item(iid, 'values')[col] for iid in table.get_children()}
+        return {device: ('Tak' if 'ANOMALIA' in card.detail.get()
+                         else 'Nie' if 'bez anomalii' in card.detail.get() else '—')
+                for device, card in self.app.device_cards.items()}
 
     def test_one_of_three_detected_and_shown_without_other_devices_in_alarm(self):
         self.receive([sample('wt_01', False), sample('wt_04', True), sample('stacja', False)])

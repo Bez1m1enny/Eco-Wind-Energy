@@ -28,7 +28,7 @@ class FakeWindow:
         self.substation_chart = Mock()
         self.telemetry_worker = Mock()
         self.check_telemetry_errors = Mock()
-        self.api_refresh_table = Mock()
+        self.api_refresh_cards = Mock()
         self.timers = []
 
     def after(self, delay, callback):
