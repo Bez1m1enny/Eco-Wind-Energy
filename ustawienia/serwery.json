@@ -1,0 +1,7 @@
+{
+  "selected": "Symulator lokalny",
+  "servers": {
+    "API": "https://range.nowickiconsulting.com/api/telemetry?scenario=scenariusz_7",
+    "Symulator lokalny": "https://127.0.0.1:8765/api/telemetry?scenario=scenariusz_7"
+  }
+}
