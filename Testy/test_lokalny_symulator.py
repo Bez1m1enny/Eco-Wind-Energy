@@ -503,7 +503,7 @@ class LocalSimulatorTests(unittest.TestCase):
                 sock.bind(('127.0.0.1', 0))
                 port = sock.getsockname()[1]
             broker = LocalBroker(port, data_dir=self.root / 'broker')
-            app = EcoWindApp(broker=broker)
+            app = EcoWindApp(broker=broker, ml_enabled=False)
             app.withdraw()
             try:
                 deadline = time.monotonic() + 10

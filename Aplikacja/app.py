@@ -17,6 +17,9 @@ from local_tls import TLS_DIR
 from historia_pomiarow import MeasurementHistoryManager, ReportsManager
 from api_charts import TelemetryChart
 from telemetry_tiles import DeviceCard, device_title
+from ml_detector import HybridTelemetryAnalyzer
+from ml_panel import MLAnalysisPanel
+from train_ml import train_and_save_model
 import ui_theme as theme
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
@@ -29,7 +32,7 @@ from Raporty.Konfiguracja.pracownik_telemetrii import IncidentTelemetryWorker
 
 
 class EcoWindApp(tk.Tk):
-    def __init__(self, broker=None, local_simulator=None):
+    def __init__(self, broker=None, local_simulator=None, ml_analyzer=None, ml_enabled=True):
         super().__init__()
         self.title('Eco-Wind · symulator telemetrii farmy')
         self.geometry('1400x850')
@@ -44,6 +47,10 @@ class EcoWindApp(tk.Tk):
         self.broker = broker
         self.local_simulator = local_simulator
         self.api_bridge = TelemetryBridge() if broker else None
+        self.ml_analyzer = HybridTelemetryAnalyzer.load_default() if ml_analyzer is None else ml_analyzer
+        self.ml_enabled = tk.BooleanVar(master=self, value=bool(ml_enabled))
+        self.ml_training = False
+        self.ml_train_results = Queue()
         self.mqtt_active = False
         self.mqtt_timer = None
         self.mqtt_delivered = 0
@@ -81,6 +88,7 @@ class EcoWindApp(tk.Tk):
         if self.broker:
             self.broker.start()
         self.api_refresh_cards()
+        self.refresh_ml_panel()
         self.step()  # Przygotuj początkowy krok symulacji MQTT.
         self.poll_mqtt()
         self.api_request()
@@ -119,8 +127,16 @@ class EcoWindApp(tk.Tk):
         self.notebook.pack(fill='both', expand=True, padx=20, pady=(6, 12))
         api_page = ttk.Frame(self.notebook, padding=(10, 9, 10, 8))
         mqtt_page = ttk.Frame(self.notebook, padding=(12, 10, 12, 8))
+        self.ml_panel = MLAnalysisPanel(
+            self.notebook,
+            ml_enabled_var=self.ml_enabled,
+            on_toggle_ml=self.toggle_ml_analysis,
+            on_retrain=self.retrain_ml_model,
+            on_reset_buffer=self.reset_ml_buffer,
+        )
         self.notebook.add(api_page, text='Telemetria API')
         self.notebook.add(mqtt_page, text='Połączenie MQTT')
+        self.notebook.add(self.ml_panel, text='Analiza ML')
         self._api_page(api_page)
         for record in self.api_records.values():
             self.api_charts.register_device(record['device_id'], device_title(record['device_id'], record))
@@ -233,6 +249,12 @@ class EcoWindApp(tk.Tk):
                 self.telemetry_worker.stop(reason='ZMIANA_SERWERA')
                 self.retired_telemetry_workers.append(self.telemetry_worker)
                 self.telemetry_worker = IncidentTelemetryWorker(ReportsManager(IncidentTelemetryManager(), MeasurementHistoryManager()))
+                if getattr(self, 'ml_analyzer', None) is not None:
+                    self.ml_analyzer.reset_state()
+                if hasattr(self, 'refresh_ml_panel'):
+                    self.refresh_ml_panel()
+        if hasattr(self, '_poll_ml_training'):
+            self._poll_ml_training()
         simulator = getattr(self, 'local_simulator', None)
         if simulator:
             try:
@@ -271,6 +293,9 @@ class EcoWindApp(tk.Tk):
                 if getattr(self, 'api_is_simulation', False):
                     self.api_status.set('SYMULACJA • ' + self.api_status.get())
             else:
+                ml_enabled = getattr(self, 'ml_enabled', None)
+                if getattr(self, 'ml_analyzer', None) is not None and ml_enabled is not None and ml_enabled.get():
+                    payload = self.ml_analyzer.analyze_payload(payload)
                 self.api_is_simulation = bool(payload.get('simulation'))
                 self.telemetry_worker.submit(payload)
                 self.update_api_anomaly_summary(payload['data'])
@@ -289,6 +314,8 @@ class EcoWindApp(tk.Tk):
                     self.api_status.set(f'Brak urządzeń • {self.api_last_time}')
                 if self.api_is_simulation:
                     self.api_status.set('SYMULACJA • ' + self.api_status.get())
+                if hasattr(self, 'refresh_ml_panel'):
+                    self.refresh_ml_panel()
             self.api_refresh_cards()
             if self.api_manual_pending:
                 self.api_manual_pending = False
@@ -298,6 +325,59 @@ class EcoWindApp(tk.Tk):
                 self.api_request(scheduled=True)
         self.check_telemetry_errors()
         self.api_poll_timer = self.after(50, self.poll_api)
+
+    def refresh_ml_panel(self):
+        panel = getattr(self, 'ml_panel', None)
+        if panel is None:
+            return
+        analyzer = getattr(self, 'ml_analyzer', None)
+        snapshot = analyzer.snapshot_status() if analyzer is not None else None
+        panel.refresh(snapshot, bool(self.ml_enabled.get()))
+
+    def toggle_ml_analysis(self):
+        analyzer = getattr(self, 'ml_analyzer', None)
+        if analyzer is not None and self.ml_enabled.get():
+            analyzer.reset_state()
+        self.refresh_ml_panel()
+
+    def reset_ml_buffer(self):
+        analyzer = getattr(self, 'ml_analyzer', None)
+        if analyzer is not None:
+            analyzer.reset_state()
+        self.refresh_ml_panel()
+
+    def retrain_ml_model(self):
+        if self.ml_training:
+            return
+        self.ml_training = True
+        if hasattr(self, 'ml_panel'):
+            self.ml_panel.set_training_state(True, 'Trwa trenowanie modelu hybrydowego (Isolation Forest + Random Forest)…')
+        def work():
+            try:
+                analyzer = train_and_save_model()
+                self.ml_train_results.put((analyzer, None))
+            except Exception as exc:
+                self.ml_train_results.put((None, str(exc)))
+        threading.Thread(target=work, name='ml-training', daemon=True).start()
+
+    def _poll_ml_training(self):
+        results = getattr(self, 'ml_train_results', None)
+        if results is None:
+            return
+        try:
+            while True:
+                analyzer, error = results.get_nowait()
+                self.ml_training = False
+                if error is not None:
+                    if hasattr(self, 'ml_panel'):
+                        self.ml_panel.set_training_state(False, f'Błąd treningu modelu ML: {error}')
+                else:
+                    self.ml_analyzer = analyzer
+                    if hasattr(self, 'ml_panel'):
+                        self.ml_panel.set_training_state(False, 'Zakończono trening i przeładowano model ML.')
+                    self.refresh_ml_panel()
+        except Empty:
+            pass
 
     def check_telemetry_errors(self):
         for worker in [self.telemetry_worker, *getattr(self, 'retired_telemetry_workers', [])]:
@@ -330,7 +410,13 @@ class EcoWindApp(tk.Tk):
                 isinstance(item.get('simulation'), dict) and item['simulation'].get('simulated') is True
                 for item in records)
             if affected:
-                names = [str(item.get('device_name') or item['device_id']) for item in affected[:3]]
+                names = []
+                for item in affected[:3]:
+                    label = str(item.get('device_name') or item['device_id'])
+                    ml_info = item.get('ml_analysis')
+                    if isinstance(ml_info, dict) and ml_info.get('applied_to_record') and ml_info.get('predicted_label'):
+                        label = f"{label} ({ml_info['predicted_label']})"
+                    names.append(label)
                 remainder = f' i {len(affected) - 3} innych' if len(affected) > 3 else ''
                 message = f"Anomalia API: {len(affected)} urządzeń — {', '.join(names)}{remainder}."
                 color = '#a32424'

@@ -22,6 +22,7 @@ METRIC_LABELS = {
     'station_power_status': 'Stan zasilania stacji',
     'radio_link_status': 'Stan łącza radiowego',
     'tinyml_quantized_int8_anomaly_score': 'Wynik anomalii TinyML',
+    'ml_anomaly_score': 'Wynik anomalii ML',
     'raw_vibration_suppressed_for_bandwidth': 'Surowe drgania pominięte',
     'grid_breaker_status': 'Stan wyłącznika sieciowego',
     'cabinet_door_open': 'Otwarte drzwi szafy',
@@ -44,6 +45,7 @@ BUTTON_LABELS = {
     'station_power_status': 'Zasilanie stacji',
     'radio_link_status': 'Stan łącza',
     'tinyml_quantized_int8_anomaly_score': 'TinyML',
+    'ml_anomaly_score': 'Wynik ML',
     'raw_vibration_suppressed_for_bandwidth': 'Drgania',
     'grid_breaker_status': 'Wyłącznik',
     'cabinet_door_open': 'Drzwi szafy',
@@ -785,7 +787,7 @@ class _DeviceChart(ttk.LabelFrame):
         self.parameter_box = ttk.Combobox(toolbar, state='readonly', width=40)
         self.parameter_box.pack(side='left', padx=6)
         self.parameter_box.bind('<<ComboboxSelected>>', lambda event: self.draw())
-        self.status = tk.StringVar()
+        self.status = tk.StringVar(master=self)
         self.status_label = ttk.Label(toolbar, textvariable=self.status)
         self.status_label.pack(side='left', padx=12)
         self.canvas = tk.Canvas(self, height=110, background='white', highlightthickness=1,

@@ -96,6 +96,9 @@ class DeviceCard(ttk.Frame):
         self.detail_label.pack(side='left')
         self.freshness_label = ttk.Label(detail_row, textvariable=self.freshness, style='SurfaceMuted.TLabel',
                                          font=('Segoe UI', 8))
+        self.ml_summary = tk.StringVar(master=self)
+        self.ml_label = ttk.Label(self, textvariable=self.ml_summary, style='SurfaceMuted.TLabel',
+                                  font=('Segoe UI', 8, 'bold'))
         self.grid_frame = ttk.Frame(self, style='Surface.TFrame')
         self.grid_frame.pack(fill='both', expand=True)
         self.metric_columns = 3
@@ -136,6 +139,22 @@ class DeviceCard(ttk.Frame):
             status, color = 'BRAK OCENY', '#111111'
         self.device_status.set(status)
         self.status_label.configure(foreground=color, background=theme.SURFACE)
+        ml_info = record.get('ml_analysis')
+        if isinstance(ml_info, dict) and ml_info.get('predicted_label'):
+            label_pl = ml_info['predicted_label']
+            score = ml_info.get('anomaly_score', 0.0)
+            conf = ml_info.get('confidence', 0.0)
+            ml_color = '#a42d2d' if ml_info.get('is_anomaly') else '#23663b'
+            if not current:
+                ml_color = '#8a580b'
+            self.ml_summary.set(f'ML: {label_pl} · wynik {score:.2f} (pewność {conf:.0%})')
+            self.ml_label.configure(foreground=ml_color)
+            if not self.ml_label.winfo_manager():
+                self.ml_label.pack(anchor='w', before=self.grid_frame, pady=(0, 3))
+        else:
+            self.ml_summary.set('')
+            if self.ml_label.winfo_manager():
+                self.ml_label.pack_forget()
         stamp = measurement_time(record.get('timestamp'))
         self.detail.set(stamp.strftime('%d.%m.%Y %H:%M:%S UTC') if stamp else 'Data i czas nieznane')
         metrics = record.get('metrics') if isinstance(record.get('metrics'), dict) else {}
