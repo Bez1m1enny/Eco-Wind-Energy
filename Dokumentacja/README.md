@@ -4,7 +4,16 @@ Ta kopia zawiera odświeżony interfejs. Dane i rejestr zdarzeń są przechowywa
 
 Uruchom `Uruchomienie.bat` w głównym folderze projektu. Na tym komputerze skrypt może użyć Pythona dołączonego do Codex; na innym potrzebny jest Python 3.10 lub nowszy z Tkinter i pakietem `cryptography` (`python -m pip install -r Dokumentacja/requirements.txt`). Można też wykonać `python Aplikacja/app.py` z katalogu głównego projektu.
 
-W folderze głównym znajdują się trzy pliki uruchamiające: `Uruchomienie.bat`, `Administracja.bat` i `Symulator lokalny.bat`. Kod programu jest w `Aplikacja/`, testy w `Testy/`, a instrukcja i zależności w `Dokumentacja/`. Istniejące `Raporty/`, `ustawienia/`, `dane_archiwalne/`, `vendor/` i `mqtt/` pozostają w katalogu głównym. Wszystkie testy można uruchomić poleceniem `python Testy/uruchom_testy.py`.
+W folderze głównym znajdują się trzy pliki uruchamiające: `Uruchomienie.bat`, `Administracja.bat` i `Symulator lokalny.bat`. Kod programu jest w `Aplikacja/`, testy w `Testy/`, wytrenowany model ML w `modele/`, a instrukcja i zależności w `Dokumentacja/`. Istniejące `Raporty/`, `ustawienia/`, `dane_archiwalne/`, `vendor/` i `mqtt/` pozostają w katalogu głównym. Wszystkie testy można uruchomić poleceniem `python Testy/uruchom_testy.py`.
+
+## Analiza uczenia maszynowego (ML)
+
+Aplikacja zawiera niezależny, hybrydowy moduł uczenia maszynowego napisany w czystym Pythonie (bez dodatkowych zależności `pip` ponad `cryptography`), działający w SCADA po odbiorze telemetrii z lokalnego brokera MQTT:
+
+- **Nienadzorowany detektor anomalii (`IsolationForest`)** — uczony wyłącznie na próbkach pracy normalnej, wykrywa zarówno znane awarie, jak i wcześniej niewidziane odchylenia poza rozkładem (OOD).
+- **Nadzorowany klasyfikator wieloklasowy (`RandomForestClassifier`)** — rozpoznaje konkretne scenariusze awarii turbin (`gearbox_overheat`, `gearbox_resonance`, `generator_overheat`, `pitch_fault`, `grid_disconnect`), stacji transformatorowej (`failure`, `communication_failure`, `cyberattack`) oraz manipulacji telemetrią (`telemetry_replay`, `telemetry_spoof`, `telemetry_drop`), korzystając wyłącznie z cech pomiarowych, relacji fizycznych oraz stanu czasowego (bez odczytu etykiet symulatora).
+- **Integracja z SCADA i GUI** — dla rekordów bez własnej flagi `is_anomaly` (np. z lokalnego symulatora) moduł ML dostarcza flagę `is_anomaly`, metrykę `ml_anomaly_score` (dostępną na kafelkach i wykresach) oraz rozpoznaną klasę w `edge_ai` i `ml_analysis`, dzięki czemu aktywują się alarmy oraz automatyczne raporty incydentów w `Raporty/Incydenty/`. Dla zewnętrznych API dostarczających własną flagę `is_anomaly` oryginalna ocena API pozostaje nienaruszona, a predykcja ML jest pokazywana porównawczo w zakładce **Analiza ML**.
+- **Plik modelu i ponowny trening** — gotowy model znajduje się w `modele/eco_wind_ml_model.json`. Można go przetrenować z poziomu zakładki **Analiza ML** (przycisk **Przetrenuj model**) albo z wiersza poleceń: `python Aplikacja/train_ml.py`.
 
 ## Administracja i lokalny broker
 
