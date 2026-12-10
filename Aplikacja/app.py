@@ -16,6 +16,8 @@ from telemetry_mqtt import TelemetryBridge
 from local_tls import TLS_DIR
 from historia_pomiarow import MeasurementHistoryManager, ReportsManager
 from api_charts import TelemetryChart
+from devices import DEVICE_ORDER, DEVICES, TURBINE_NUMBERS, device_sort_key
+from json_panel import JsonPanel
 from telemetry_tiles import DeviceCard, device_title
 from ml_detector import HybridTelemetryAnalyzer
 from ml_panel import MLAnalysisPanel
@@ -36,8 +38,8 @@ class EcoWindApp(tk.Tk):
         super().__init__()
         self.title('Eco-Wind · symulator telemetrii farmy')
         self.geometry('1400x850')
-        self.minsize(1000, 760)
-        self.farm = Farm(count=40, seed=123)
+        self.minsize(900, 650)
+        self.farm = Farm(count=len(TURBINE_NUMBERS), seed=123, turbine_numbers=TURBINE_NUMBERS)
         self.running = False
         self.timer = None
         self.latest = {}
@@ -99,7 +101,7 @@ class EcoWindApp(tk.Tk):
 
     def _build(self):
         theme.configure(self)
-        top = ttk.Frame(self, style='Header.TFrame', padding=(24, 12, 24, 10))
+        top = ttk.Frame(self, style='Header.TFrame', padding=(24, 6, 24, 6))
         top.pack(fill='x')
         title_row = ttk.Frame(top, style='Header.TFrame')
         title_row.pack(fill='x')
@@ -126,6 +128,7 @@ class EcoWindApp(tk.Tk):
         self.notebook = ttk.Notebook(self)
         self.notebook.pack(fill='both', expand=True, padx=20, pady=(6, 12))
         api_page = ttk.Frame(self.notebook, padding=(10, 9, 10, 8))
+        self.json_panel = JsonPanel(self.notebook)
         mqtt_page = ttk.Frame(self.notebook, padding=(12, 10, 12, 8))
         self.ml_panel = MLAnalysisPanel(
             self.notebook,
@@ -135,8 +138,12 @@ class EcoWindApp(tk.Tk):
             on_reset_buffer=self.reset_ml_buffer,
         )
         self.notebook.add(api_page, text='Telemetria API')
+        self.notebook.add(self.json_panel, text='JSON')
         self.notebook.add(mqtt_page, text='Połączenie MQTT')
         self.notebook.add(self.ml_panel, text='Analiza ML')
+        # Panele pozostają aktywne, ale nie są widoczne na pasku zakładek.
+        self.notebook.hide(mqtt_page)
+        self.notebook.hide(self.ml_panel)
         self._api_page(api_page)
         for record in self.api_records.values():
             self.api_charts.register_device(record['device_id'], device_title(record['device_id'], record))
@@ -151,37 +158,88 @@ class EcoWindApp(tk.Tk):
         ttk.Label(toolbar, textvariable=self.api_status, style='Muted.TLabel', wraplength=1050).pack(side='left', padx=12)
         self.local_simulator_status = tk.StringVar(value='')
         ttk.Label(page, textvariable=self.local_simulator_status, style='Muted.TLabel').pack(anchor='w')
-        heading = ttk.Frame(page)
-        heading.pack(fill='x', pady=(0, 4))
-        ttk.Label(heading, text='Urządzenia i parametry', style='Metric.TLabel').pack(side='left')
-        ttk.Label(heading, text='Wybierz kafelek, aby zobaczyć wykres', style='Muted.TLabel').pack(side='right')
-        self.tiles_frame = ttk.Frame(page)
-        self.tiles_frame.pack(fill='x', pady=(0, 8))
+        self.tiles_container = ttk.Frame(page)
+        self.tiles_container.pack(fill='both', expand=True)
+        self.tiles_canvas = tk.Canvas(self.tiles_container, height=1, highlightthickness=0, background=theme.BACKGROUND)
+        self.tiles_scrollbar = ttk.Scrollbar(self.tiles_container, orient='vertical', command=self.tiles_canvas.yview)
+        self.tiles_canvas.configure(yscrollcommand=self._show_device_scrollbar)
+        self.tiles_canvas.pack(side='left', fill='both', expand=True)
+        self.tiles_frame = ttk.Frame(self.tiles_canvas)
+        self.tiles_window = self.tiles_canvas.create_window((0, 0), window=self.tiles_frame, anchor='nw')
         self.tiles_frame.columnconfigure((0, 1, 2), weight=1, uniform='devices')
+        self._device_fit_pending = None
+        self._device_fit_settle = None
+        self._device_watch_timer = self.after(250, self._watch_device_grid)
+        self.tiles_frame.bind('<Configure>', self._fit_device_grid)
+        self.tiles_canvas.bind('<Configure>', self._resize_device_grid)
+        page.bind('<Configure>', self._fit_device_grid, add='+')
+        for widget in (self.tiles_canvas, self.tiles_frame):
+            for event in ('<MouseWheel>', '<Button-4>', '<Button-5>'):
+                widget.bind(event, self._scroll_device_grid)
         self.device_cards = {}
 
-        lower = ttk.Frame(page)
-        lower.pack(fill='both', expand=True)
-        lower.columnconfigure(0, weight=7, uniform='lower')
-        lower.columnconfigure(1, weight=3, uniform='lower', minsize=300)
-        lower.rowconfigure(0, weight=1)
-        self.api_charts = TelemetryChart(lower, padding=(9, 4, 9, 5))
-        self.api_charts.grid(row=0, column=0, sticky='nsew', padx=(0, 4))
-        json_card = ttk.Frame(lower, style='Surface.TFrame', padding=(12, 8, 12, 10))
-        json_card.grid(row=0, column=1, sticky='nsew', padx=(4, 0))
-        ttk.Label(json_card, text='Dane urządzenia  /  JSON', style='SurfaceTitle.TLabel').pack(anchor='w')
-        self.json_device_label = ttk.Label(json_card, text='Wybierz urządzenie', style='SurfaceMuted.TLabel')
-        self.json_device_label.pack(anchor='w', pady=(0, 6))
-        json_body = ttk.Frame(json_card, style='Surface.TFrame')
-        json_body.pack(fill='both', expand=True)
-        json_scroll = ttk.Scrollbar(json_body, orient='vertical')
-        json_scroll.pack(side='right', fill='y')
-        self.api_json = tk.Text(json_body, height=1, width=30, wrap='word', state='disabled',
-                                background='#17323a', foreground='#d8eeea', insertbackground='#ffffff',
-                                selectbackground='#316c68', relief='flat', borderwidth=0,
-                                padx=12, pady=10, font=('Consolas', 9), yscrollcommand=json_scroll.set)
-        json_scroll.configure(command=self.api_json.yview)
-        self.api_json.pack(fill='both', expand=True)
+        self.api_charts = TelemetryChart(page, padding=(9, 4, 9, 5))
+        # Historia wykresu pozostaje dostępna wewnętrznie, ale nie zajmuje miejsca w widoku.
+        self.api_charts.stop_animation()
+        self.api_json = None
+
+    def _resize_device_grid(self, event):
+        if self.closing:
+            return
+        self.tiles_canvas.itemconfigure(self.tiles_window, width=event.width)
+        self._schedule_device_grid_fit()
+        # Zawijanie etykiet zmienia wymagany rozmiar dopiero po przeliczeniu układu Tk.
+        if self._device_fit_settle is not None:
+            self.after_cancel(self._device_fit_settle)
+        self._device_fit_settle = self.after(50, self._settle_device_grid_fit)
+
+    def _settle_device_grid_fit(self):
+        self._device_fit_settle = None
+        if self.closing:
+            return
+        self._fit_device_grid()
+        if not self.closing and self._device_fit_settle is None:
+            self._device_fit_settle = self.after(250, self._finish_device_grid_settle)
+
+    def _finish_device_grid_settle(self):
+        self._device_fit_settle = None
+        self._fit_device_grid()
+
+    def _schedule_device_grid_fit(self, _event=None):
+        if not self.closing and self._device_fit_pending is None:
+            self._device_fit_pending = self.after_idle(self._finish_device_grid_fit)
+
+    def _finish_device_grid_fit(self):
+        self._device_fit_pending = None
+        self._fit_device_grid()
+
+    def _fit_device_grid(self, _event=None):
+        if self.closing:
+            return
+        height = max(self.tiles_frame.winfo_reqheight(), self.tiles_canvas.winfo_height())
+        if int(float(self.tiles_canvas.itemcget(self.tiles_window, 'height') or 0)) != height:
+            self.tiles_canvas.itemconfigure(self.tiles_window, height=height)
+        self.tiles_canvas.configure(scrollregion=self.tiles_canvas.bbox('all'))
+
+    def _watch_device_grid(self):
+        self._device_watch_timer = None
+        if not self.closing:
+            self._fit_device_grid()
+            self._device_watch_timer = self.after(250, self._watch_device_grid)
+
+    def _show_device_scrollbar(self, first, last):
+        self.tiles_scrollbar.set(first, last)
+        if float(first) <= 0 and float(last) >= 1:
+            self.tiles_scrollbar.pack_forget()
+        elif not self.tiles_scrollbar.winfo_manager():
+            self.tiles_scrollbar.pack(side='right', fill='y', before=self.tiles_canvas)
+
+    def _scroll_device_grid(self, event):
+        if self.tiles_canvas.yview() == (0.0, 1.0):
+            return None
+        steps = -1 if event.num == 4 or event.delta > 0 else 1
+        self.tiles_canvas.yview_scroll(steps, 'units')
+        return 'break'
 
     def api_request(self, scheduled=False):
         if self.api_busy:
@@ -461,14 +519,25 @@ class EcoWindApp(tk.Tk):
         if valid != self.selected_tiles:
             self.selected_tiles = valid
             self._update_chart_selection()
-        for index, (device_id, record) in enumerate(self.api_records.items()):
+        display_ids = DEVICE_ORDER
+        for device_id in self.device_cards.keys() - set(display_ids):
+            self.device_cards.pop(device_id).destroy()
+        for index, device_id in enumerate(display_ids):
+            available = device_id in self.api_records
+            record = self.api_records.get(device_id, {'device_id': device_id,
+                                                       'device_name': DEVICES.get(device_id, device_id), 'metrics': {}})
             if device_id not in self.device_cards:
                 self.device_cards[device_id] = DeviceCard(self.tiles_frame, device_id,
-                                                          self.select_metric, self.select_device)
+                                                          self.select_metric, self.select_device,
+                                                          compact=False, on_scroll=self._scroll_device_grid,
+                                                          metric_selectable=False, on_layout=self._schedule_device_grid_fit)
+                self.device_cards[device_id].bind('<Configure>', self._schedule_device_grid_fit, add='+')
             card = self.device_cards[device_id]
-            card.grid(row=index // 3, column=index % 3, sticky='nsew', padx=3, pady=2)
+            self.tiles_frame.rowconfigure(index // 3, weight=1, uniform='devices')
+            card.grid(row=index // 3, column=index % 3, sticky='nsew', padx=3, pady=1)
             metric = next((key for device, key in self.selected_tiles if device == device_id), None)
-            card.update_record(record, device_id in self.api_current_ids, metric)
+            card.update_record(record, device_id in self.api_current_ids, metric, available=available)
+        self._schedule_device_grid_fit()
         self.api_detail()
 
     def select_device(self, device_id):
@@ -485,7 +554,7 @@ class EcoWindApp(tk.Tk):
         tile = (device_id, metric)
         if tile in self.selected_tiles:
             self.selected_tiles.remove(tile)
-        elif (self.selected_tiles and metric == self.selected_metric and
+        elif (self.selected_tiles and len(self.selected_tiles) < 2 and metric == self.selected_metric and
               device_id in self.api_charts.TURBINES and
               all(existing in self.api_charts.TURBINES for existing, _ in self.selected_tiles)):
             self.selected_tiles.add(tile)
@@ -494,8 +563,9 @@ class EcoWindApp(tk.Tk):
         self._update_chart_selection()
         for key, card in self.device_cards.items():
             selected = next((value for device, value in self.selected_tiles if device == key), None)
-            card.update_record(self.api_records[key], key in self.api_current_ids,
-                               selected)
+            record = self.api_records.get(key)
+            if record is not None:
+                card.update_record(record, key in self.api_current_ids, selected)
         self.api_detail()
 
     def _update_chart_selection(self):
@@ -504,23 +574,13 @@ class EcoWindApp(tk.Tk):
             self.api_charts.select_plots((), None)
             return
         self.selected_metric = next(iter(self.selected_tiles))[1]
-        order = {key: index for index, key in enumerate(self.api_records)}
-        devices = tuple(sorted((device for device, _ in self.selected_tiles), key=lambda key: order.get(key, 0)))
+        devices = tuple(sorted((device for device, _ in self.selected_tiles), key=device_sort_key))
         self.api_charts.select_plots(devices, self.selected_metric)
 
     def api_detail(self):
-        record = self.api_records.get(self.selected_device, {})
-        self.json_device_label.configure(text=device_title(self.selected_device, record) if record else 'Wybierz urządzenie')
-        text = json.dumps(record, ensure_ascii=False, indent=2)
-        if text == self._json_text and self._json_device == self.selected_device:
-            return
-        scroll = self.api_json.yview()[0] if self._json_device == self.selected_device else 0.0
-        self.api_json.configure(state='normal')
-        self.api_json.delete('1.0', 'end')
-        self.api_json.insert('1.0', text)
-        self.api_json.configure(state='disabled')
-        self.api_json.yview_moveto(scroll)
-        self._json_text, self._json_device = text, self.selected_device
+        self.json_panel.update_records(self.api_records, self.api_current_ids)
+        card = self.json_panel.cards.get(self.selected_device)
+        self.api_json = card.text if card is not None else None
 
     def _mqtt_page(self, page):
         ttk.Label(page, text='Symulacja i połączenie', style='Metric.TLabel').pack(anchor='w')
@@ -831,7 +891,8 @@ class EcoWindApp(tk.Tk):
             self.api_bridge.stop()
         if self.broker:
             self.broker.stop()
-        for timer in (self.api_timer, self.api_poll_timer):
+        for timer in (self.api_timer, self.api_poll_timer, self._device_fit_pending,
+                      self._device_fit_settle, self._device_watch_timer):
             if timer is not None:
                 self.after_cancel(timer)
         self.telemetry_worker.stop()

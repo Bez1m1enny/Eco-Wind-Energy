@@ -156,7 +156,9 @@ def _collect_simulator_samples(seed=42):
     }
     base_time = datetime(2026, 12, 1, 12, 0, 0, tzinfo=timezone.utc)
 
-    for target in sorted(DEVICES):
+    # Próbki reprezentują różne fazy pracy turbin o wspólnym schemacie.
+    for target in ('substation_gw', 'wt_01_node', 'wt_04_node', 'wt_09_node',
+                   'wt_18_node', 'wt_33_node', 'wt_40_node'):
         target_family = FAMILY_SUBSTATION if target == 'substation_gw' else FAMILY_TURBINE
         for scenario in available_scenarios(target):
             episodes = 8 if scenario == 'normal' else 6
@@ -171,7 +173,9 @@ def _collect_simulator_samples(seed=42):
                 model.started = 0.0
                 tracker = TelemetryFeatureTracker()
                 group_id = f'sim:{target}:{scenario}:ep{ep}'
-                apply_jitter = (scenario != 'telemetry_replay')
+                # Normalna praca obejmuje także oryginalnie gładkie przebiegi;
+                # inaczej krótki zastój wartości bywa mylony z odtwarzaniem danych.
+                apply_jitter = scenario != 'telemetry_replay' and not (scenario == 'normal' and ep % 2 == 0)
 
                 # W epizodach replay najpierw rozgrzewamy bufor 3 krokami normalnymi.
                 warmup = 3 if scenario == 'telemetry_replay' else 0
@@ -440,7 +444,7 @@ def format_training_report(analyzer):
         cls_m = meta['classification_metrics']
         bin_m = meta['binary_anomaly_metrics']
         if_m = meta['isolation_forest_metrics']
-        title = 'Turbiny (WT-01 / WT-04)' if family == FAMILY_TURBINE else 'Stacja transformatorowa'
+        title = 'Turbiny' if family == FAMILY_TURBINE else 'Stacja transformatorowa'
         lines.append('')
         lines.append(f'--- {title} ---')
         lines.append(f'  Próbki train / test: {meta["train_samples"]} / {meta["test_samples"]} (źródła: {meta["data_sources"]})')

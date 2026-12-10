@@ -171,7 +171,7 @@ class MLAnalysisPanel(ttk.Frame):
         detail_lines = ['--- Najważniejsze cechy (Random Forest) ---']
         families = status_snapshot.get('families', {})
         for family, heading in (
-            (FAMILY_TURBINE, 'Turbiny (WT-01 / WT-04)'),
+            (FAMILY_TURBINE, 'Turbiny'),
             (FAMILY_SUBSTATION, 'Stacja transformatorowa'),
         ):
             info = families.get(family)

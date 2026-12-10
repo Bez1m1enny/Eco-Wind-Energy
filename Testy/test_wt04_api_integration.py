@@ -12,6 +12,7 @@ from urllib.error import URLError
 
 from api_charts import measurement_time
 from app import DEFAULT_URL, EcoWindApp
+from telemetry_tiles import DeviceCard
 
 
 class Wt04ApiIntegrationTests(unittest.TestCase):
@@ -34,6 +35,12 @@ class Wt04ApiIntegrationTests(unittest.TestCase):
         patch('app.IncidentTelemetryManager').start()
         patch('app.IncidentTelemetryWorker', return_value=self.worker).start()
         patch('app.load_archived_telemetry', return_value=[self.wt01, self.archive, self.station]).start()
+        # Testy historycznego komponentu wykresu uruchamiają go wyłącznie w tym
+        # teście; w rzeczywistym widoku telemetrii jest on ukryty.
+        def chart_card(*args, **kwargs):
+            kwargs['metric_selectable'] = True
+            return DeviceCard(*args, **kwargs)
+        patch('app.DeviceCard', side_effect=chart_card).start()
         # Nie pozwól konstruktorowi na prawdziwe żądanie HTTP; kolejne
         # wywołania api_request wykonują prawdziwy kod aplikacji.
         try:
@@ -41,9 +48,15 @@ class Wt04ApiIntegrationTests(unittest.TestCase):
                 self.window = EcoWindApp()
         except tk.TclError as exc:
             self.skipTest(f'Interfejs Tk jest niedostępny: {exc}')
+        self.window.after_cancel(self.window.api_timer)
+        self.window.api_timer = None
+        self.window.api_charts.pack(side='bottom', fill='both', expand=True, before=self.window.tiles_container)
+        self.window.api_charts._tick()
+        self.window.update()
         self.window.select_metric('wt_01_node', 'wind_speed_m_s')
         self.window.withdraw()
         self.addCleanup(self.window.close)
+        self.addCleanup(self.window.api_charts.destroy)
 
     @staticmethod
     def record(device_id, timestamp, wind, anomaly=False):
@@ -371,23 +384,21 @@ class Wt04ApiIntegrationTests(unittest.TestCase):
         self.assertTrue(self.window.api_charts.canvas.find_withtag('substation_gw'))
         self.assertEqual(json.loads(self.window.api_json.get('1.0', 'end'))['device_id'], 'substation_gw')
 
-    def test_unknown_device_tile_opens_its_chart(self):
+    def test_unknown_device_is_retained_without_adding_a_tenth_card(self):
         self.window.deiconify()
         extra = {'device_id': 'new_sensor', 'device_name': 'Nowy czujnik',
                  'timestamp': self.wt01['timestamp'], 'is_anomaly': False,
                  'metrics': {'temperature': 18, **{f'wartosc_{i}': i for i in range(9)}}}
         self.receive([self.wt01, extra])
         self.window.update()
-        self.assertFalse(hasattr(self.window, 'tiles_scrollbar'))
-        self.window.device_cards['new_sensor'].tiles['temperature']._clicked()
-        self.animation.return_value += 0.31
-        self.window.api_charts.draw()
-        self.assertEqual(self.window.api_charts._displayed_group, ('new_sensor',))
-        self.assertTrue(self.window.api_charts.canvas.find_withtag('new_sensor'))
-        self.assertEqual(json.loads(self.window.api_json.get('1.0', 'end'))['device_id'], 'new_sensor')
+        self.assertIn('new_sensor', self.window.api_records)
+        self.assertNotIn('new_sensor', self.window.device_cards)
+        self.assertNotIn('new_sensor', self.window.json_panel.cards)
+        self.assertEqual(len(self.window.device_cards), 9)
 
     def test_json_scroll_position_survives_refresh_of_selected_device(self):
         self.window.deiconify()
+        self.window.notebook.select(self.window.json_panel)
         record = deepcopy(self.wt01)
         record['long_data'] = list(range(100))
         self.receive([record])

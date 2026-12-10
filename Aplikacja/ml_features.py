@@ -275,7 +275,7 @@ class TelemetryFeatureTracker:
             delta,
         ]
 
-    def extract_substation(self, record, mean_turbine_power=None):
+    def extract_substation(self, record, mean_turbine_power=None, observed_turbine_count=None):
         metrics = record.get('metrics', {})
         device_id = str(record.get('device_id') or 'substation_gw')
         farm_power = _num(metrics, 'total_farm_power_mw')
@@ -291,7 +291,8 @@ class TelemetryFeatureTracker:
 
         power_per_turbine = (farm_v / max(online_v, 1.0)) if (farm_power is not None and online is not None) else 0.0
         if farm_power is not None and mean_turbine_power is not None and mean_turbine_power > 0.2:
-            expected_farm = max(1.0, mean_turbine_power * 40.0)
+            turbine_count = online_v if online_v > 0 else (observed_turbine_count or 40)
+            expected_farm = max(1.0, mean_turbine_power * turbine_count)
             farm_vs_turbines = min(3.0, farm_v / expected_farm)
         else:
             farm_vs_turbines = 1.0
@@ -343,7 +344,8 @@ class TelemetryFeatureTracker:
             if family == FAMILY_TURBINE:
                 extracted.append((record, family, self.extract_turbine(record)))
             elif family == FAMILY_SUBSTATION:
-                extracted.append((record, family, self.extract_substation(record, mean_turbine_power)))
+                extracted.append((record, family, self.extract_substation(record, mean_turbine_power,
+                                                                          len(turbine_powers))))
             else:
                 extracted.append((record, None, None))
         return extracted

@@ -56,9 +56,13 @@ class Farm:
         'anomaly_score': ('Wynik anomalii', '—', 0, 1),
     }
 
-    def __init__(self, count=40, seed=123):
+    def __init__(self, count=40, seed=123, turbine_numbers=None):
         self.count = _integer(count, "Liczba turbin", 1, 40)
         self.seed = _integer(seed, "Seed", 0, 4294967295)
+        numbers = tuple(range(1, self.count + 1)) if turbine_numbers is None else tuple(turbine_numbers)
+        if len(numbers) != self.count or len(set(numbers)) != self.count:
+            raise ValueError('Identyfikatory turbin muszą być unikalne i zgodne z liczbą turbin.')
+        self.turbine_numbers = tuple(_integer(number, 'Numer turbiny', 1, 40) for number in numbers)
         self.reset()
 
     def reset(self):
@@ -69,7 +73,7 @@ class Farm:
         self.direction = 255.0
         self.pressure = 1013.0
         self.turbines = []
-        for i in range(1, self.count + 1):
+        for i in self.turbine_numbers:
             self.turbines.append({
                 "id": f"{i:02d}", "connected": True, "anomaly": False,
                 "_wind_offset": self._random.uniform(-0.7, 0.7),
@@ -88,8 +92,11 @@ class Farm:
             if not identifier.isascii() or not identifier.isdigit():
                 raise ValueError("Nieprawidłowy identyfikator turbiny.")
             identifier = int(identifier)
-        _integer(identifier, "Numer turbiny", 1, self.count)
-        return self.turbines[identifier - 1]
+        _integer(identifier, "Numer turbiny", 1, 40)
+        for turbine in self.turbines:
+            if int(turbine['id']) == identifier:
+                return turbine
+        raise ValueError('Nieprawidłowy identyfikator turbiny.')
 
     def set_connection(self, identifier, connected):
         if not isinstance(connected, bool):

@@ -1,8 +1,6 @@
 """Wybór serwera API dla Eco-Wind."""
 import threading
-import subprocess
-import sys
-from pathlib import Path
+from queue import Empty, Queue
 import tkinter as tk
 from tkinter import messagebox, ttk
 
@@ -12,7 +10,9 @@ prepare_imports()
 import telemetry_settings as settings
 from telemetry_api import fetch_telemetry
 import ui_theme as theme
-from lokalny_model import LOCAL_NAME, LOCAL_URL, SCENARIOS, DEVICES, available_scenarios, load_config, save_config
+from lokalny_model import LOCAL_URL
+from report_cleanup import delete_reports
+import report_settings
 
 
 class AdminApp(tk.Tk):
@@ -55,101 +55,98 @@ class AdminApp(tk.Tk):
         ttk.Button(buttons, text='Usuń wybrany', command=self.remove).pack(side='left', padx=6)
         self.status = tk.StringVar()
         ttk.Label(body, textvariable=self.status, wraplength=760, style='Muted.TLabel').pack(anchor='w', pady=10)
-        simulator = ttk.LabelFrame(body, text='Lokalny symulator telemetrii', padding=10)
-        simulator.pack(fill='x', pady=(2, 0))
-        simulator.columnconfigure(1, weight=1)
-        self.sim_scenario = tk.StringVar()
-        self.sim_device = tk.StringVar()
-        ttk.Label(simulator, text='Scenariusz').grid(row=0, column=0, sticky='w', padx=(0, 10), pady=3)
-        self.sim_scenario_box = ttk.Combobox(simulator, textvariable=self.sim_scenario,
-                                             values=list(SCENARIOS.values()), state='readonly')
-        self.sim_scenario_box.grid(row=0, column=1, sticky='ew', pady=3)
-        ttk.Label(simulator, text='Urządzenie').grid(row=1, column=0, sticky='w', padx=(0, 10), pady=3)
-        self.sim_device_box = ttk.Combobox(simulator, textvariable=self.sim_device,
-                                           values=list(DEVICES.values()), state='readonly')
-        self.sim_device_box.grid(row=1, column=1, sticky='ew', pady=3)
-        self.sim_device_box.bind('<<ComboboxSelected>>', self._sync_sim_scenarios)
-        sim_actions = ttk.Frame(simulator)
-        sim_actions.grid(row=2, column=0, columnspan=2, sticky='w', pady=(5, 0))
-        ttk.Button(sim_actions, text='Zastosuj scenariusz', command=self.apply_simulation).pack(side='left', padx=(0, 6))
-        ttk.Button(sim_actions, text='Wybierz lokalne API', command=self.select_local).pack(side='left', padx=(0, 6))
-        ttk.Button(sim_actions, text='Uruchom symulator', command=self.launch_simulator).pack(side='left')
-        self.sim_current = tk.StringVar()
-        ttk.Label(simulator, textvariable=self.sim_current, style='Muted.TLabel', wraplength=730).grid(row=3, column=0, columnspan=2, sticky='w', pady=(6, 0))
-        self.sim_status = tk.StringVar()
-        ttk.Label(simulator, textvariable=self.sim_status, style='Muted.TLabel', wraplength=730).grid(row=4, column=0, columnspan=2, sticky='w')
+        reports = ttk.LabelFrame(body, text='Tworzenie raportów', padding=10)
+        reports.pack(fill='x', pady=(2, 8))
+        ttk.Label(reports, text='Nowy raport historii pomiarów co:').pack(side='left', padx=(0, 8))
         try:
-            config = load_config()
-            self.sim_scenario.set(SCENARIOS[config['scenario']])
-            self.sim_device.set(DEVICES[config['device_id']])
-        except ValueError as exc:
-            self.sim_scenario.set(SCENARIOS['normal'])
-            self.sim_device.set(DEVICES['wt_01_node'])
-            self.sim_status.set(str(exc))
-        self._sync_sim_scenarios()
+            interval = report_settings.load_interval()
+        except ValueError:
+            interval = report_settings.DEFAULT_INTERVAL
+        self.report_interval = tk.StringVar(value=report_settings.seconds_to_minutes(interval))
+        ttk.Entry(reports, textvariable=self.report_interval, width=10).pack(side='left')
+        ttk.Label(reports, text='minut').pack(side='left', padx=8)
+        ttk.Button(reports, text='Zapisz czas', command=self.save_report_interval).pack(side='left', padx=(4, 0))
+        cleanup = ttk.LabelFrame(body, text='Usuń', padding=10)
+        cleanup.pack(fill='x', pady=(2, 0))
+        self.delete_buttons = []
+        for category, label in (('all', 'Usuń wszystkie raporty'),
+                                ('history', 'Usuń historię pomiarów'),
+                                ('incidents', 'Usuń incydenty')):
+            button = ttk.Button(cleanup, text=label,
+                                command=lambda selected=category: self.clear_reports(selected))
+            button.pack(side='left', padx=(0, 8))
+            self.delete_buttons.append(button)
+        self.delete_reports_button = self.delete_buttons[0]
         self.refresh(self.config_data['selected'])
-        self.refresh_simulation()
 
-    def _sync_sim_scenarios(self, _event=None):
-        device_id = next((key for key, label in DEVICES.items() if label == self.sim_device.get()), 'wt_01_node')
-        labels = [SCENARIOS[key] for key in available_scenarios(device_id)]
-        self.sim_scenario_box.configure(values=labels)
-        if self.sim_scenario.get() not in labels:
-            self.sim_scenario.set(SCENARIOS['normal'])
-
-    def refresh_simulation(self):
+    def save_report_interval(self):
         try:
-            config = load_config()
-            self.sim_current.set('Aktywny: ' + SCENARIOS[config['scenario']] + ' • ' + DEVICES[config['device_id']])
-        except ValueError as exc:
-            self.sim_current.set(str(exc))
-        self._simulation_timer = self.after(500, self.refresh_simulation)
+            seconds = report_settings.save_interval(report_settings.minutes_to_seconds(self.report_interval.get()))
+        except (ValueError, OSError) as exc:
+            messagebox.showerror('Nie zapisano ustawień raportów', str(exc), parent=self)
+            return
+        minutes = report_settings.seconds_to_minutes(seconds)
+        self.report_interval.set(minutes)
+        self.status.set(f'Zapisano czas raportu: {minutes} min. Zmiana nastąpi przy kolejnym odczycie.')
 
     def destroy(self):
-        timer = getattr(self, '_simulation_timer', None)
-        if timer is not None:
+        report_timer = getattr(self, '_report_timer', None)
+        if report_timer is not None:
             try:
-                self.after_cancel(timer)
+                self.after_cancel(report_timer)
             except tk.TclError:
                 pass
-            self._simulation_timer = None
+            self._report_timer = None
         super().destroy()
 
-    def apply_simulation(self):
-        try:
-            scenario = next(key for key, value in SCENARIOS.items() if value == self.sim_scenario.get())
-            device = next(key for key, value in DEVICES.items() if value == self.sim_device.get())
-            save_config(scenario, device)
-            self.sim_current.set('Aktywny: ' + self.sim_scenario.get() + ' • ' + self.sim_device.get())
-            self.sim_status.set('Zmiana dotyczy lokalnego symulatora.')
-        except (OSError, ValueError, StopIteration) as exc:
-            messagebox.showerror('Nie zapisano scenariusza', str(exc) or 'Wybierz scenariusz i urządzenie.', parent=self)
+    def clear_reports(self, category='all'):
+        labels = {'all': ('Usuń wszystkie raporty', 'raporty historii pomiarów, incydentów i rejestr zdarzeń'),
+                  'history': ('Usuń historię pomiarów', 'raporty historii pomiarów'),
+                  'incidents': ('Usuń incydenty', 'raporty incydentów i rejestr zdarzeń')}
+        title, description = labels[category]
+        warning = (' Raporty incydentów są także źródłem danych do treningu ML.'
+                   if category in ('all', 'incidents') else '')
+        confirmed = messagebox.askyesno(
+            title,
+            f'Trwale usunąć zapisane {description}?\n\n'
+            'Jeżeli SCADA działa, kolejne raporty będą zapisywane nadal; '
+            'mogą zawierać próbki pozostające w pamięci.' + warning, parent=self,
+        )
+        if not confirmed:
+            return
+        for button in self.delete_buttons:
+            button.configure(state='disabled')
+        self.status.set('Usuwanie raportów…')
+        self._report_results = Queue()
 
-    def select_local(self):
-        try:
-            # Nie zastępuj istniejącego profilu użytkownika o tej samej nazwie.
-            data = {'selected': '', 'servers': dict(self.config_data['servers'])}
-            name, number = LOCAL_NAME, 2
-            while name in data['servers'] and data['servers'][name] != LOCAL_URL:
-                name = f'{LOCAL_NAME} ({number})'
-                number += 1
-            data['servers'][name] = LOCAL_URL
-            data['selected'] = name
-            settings.save_settings(data)
-            self.config_data = data
-            self.refresh(name)
-            self.sim_status.set('Wybrano lokalne API. SCADA uruchomi symulator automatycznie.')
-        except (ValueError, OSError) as exc:
-            messagebox.showerror('Nie wybrano symulatora', str(exc), parent=self)
+        def work():
+            try:
+                self._report_results.put(delete_reports(category=category))
+            except Exception as exc:
+                self._report_results.put((0, [f'{type(exc).__name__}: {exc}']))
 
-    def launch_simulator(self):
+        threading.Thread(target=work, name='report-cleanup').start()
+        self._report_timer = self.after(100, self._poll_report_cleanup)
+
+    def _poll_report_cleanup(self):
+        self._report_timer = None
         try:
-            script_dir = Path(__file__).resolve().parent
-            subprocess.Popen([sys.executable, str(script_dir / 'symulator_lokalny.py')], cwd=PROJECT_ROOT,
-                             creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
-            self.sim_status.set('Uruchamianie lokalnego symulatora w osobnym oknie…')
-        except OSError as exc:
-            messagebox.showerror('Nie uruchomiono symulatora', str(exc), parent=self)
+            deleted, errors = self._report_results.get_nowait()
+        except Empty:
+            self._report_timer = self.after(100, self._poll_report_cleanup)
+            return
+        for button in self.delete_buttons:
+            button.configure(state='normal')
+        if errors:
+            self.status.set(f'Usunięto raporty: {deleted}. Niektórych plików nie udało się usunąć.')
+            details = '\n'.join(errors[:5])
+            if len(errors) > 5:
+                details += f'\n… i jeszcze {len(errors) - 5} błędów.'
+            messagebox.showwarning('Nie usunięto wszystkich raportów',
+                                   f'Usunięto plików: {deleted}.\n\n{details}', parent=self)
+        else:
+            self.status.set(f'Usunięto raporty: {deleted}.')
+            messagebox.showinfo('Raporty usunięte', f'Usunięto plików: {deleted}.', parent=self)
 
     def refresh(self, selected):
         self.listbox.delete(0, 'end')

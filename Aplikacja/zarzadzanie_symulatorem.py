@@ -3,7 +3,7 @@ from queue import Queue
 import threading
 
 from local_identity import is_local_simulator
-from lokalny_model import DEFAULT, LocalTelemetryModel, save_config
+from lokalny_model import LocalTelemetryModel, reset_config
 from symulator_lokalny import LocalHTTPServer
 
 
@@ -92,7 +92,7 @@ class LocalSimulatorManager:
                                 server.server_close()
                                 continue
                             if not self._session_started:
-                                save_config('normal', DEFAULT['device_id'])
+                                reset_config()
                         worker = threading.Thread(target=server.serve_forever,
                                                   kwargs={'poll_interval': .1}, daemon=True)
                         self._server, self._server_thread = server, worker

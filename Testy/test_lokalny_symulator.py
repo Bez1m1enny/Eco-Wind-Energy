@@ -50,7 +50,7 @@ class LocalSimulatorTests(unittest.TestCase):
         self.addCleanup(self.config_patch.stop)
         self.base, self.normal, self.resonance = fixtures()
         self.clock = [10.0]
-        self.model = local.LocalTelemetryModel(baselines=self.base, normal_frames=[self.normal],
+        self.model = local.LocalTelemetryModel(baselines=self.base,
                                                clock=lambda: self.clock[0],
                                                utcnow=lambda: datetime(2026, 12, 2, tzinfo=timezone.utc))
 
@@ -58,39 +58,44 @@ class LocalSimulatorTests(unittest.TestCase):
         # Wiele niezależnych okien Tk w testach musi zostać zebranych w wątku Tk.
         gc.collect()
 
-    def test_reads_real_incident_shape_and_ignores_simulated_samples(self):
-        def line(record, simulated=False):
-            return json.dumps({'typ': 'TELEMETRIA', 'odpowiedz_api': {'data': [record], 'simulation': simulated}})
-        path = self.root / 'incydent.jsonl'
-        path.write_text('\n'.join([line(self.normal), line(self.resonance), line(self.resonance, True)]), encoding='utf-8')
-        (self.root / 'symulacja.jsonl').write_text(
-            json.dumps({'typ': 'INFORMACJE_O_RAPORCIE', 'symulacja': True}) + '\n' + line(self.resonance), encoding='utf-8')
-        normal = local.incident_frames(self.root)
-        self.assertEqual(normal, [self.normal])
+    def test_wt01_uses_synthetic_baseline_not_archived_or_incident_data(self):
+        archive = [dict(record) for record in self.base]
+        archive[0] = {**archive[0], 'metrics': {**archive[0]['metrics'], 'wind_speed_m_s': 99}}
+        with patch.object(local, 'load_archived_telemetry', return_value=archive), \
+             patch.object(Path, 'open', side_effect=AssertionError('Symulator nie powinien czytać plików incydentów')):
+            model = local.LocalTelemetryModel(clock=lambda: 0.0,
+                                              utcnow=lambda: datetime(2026, 12, 2, tzinfo=timezone.utc))
+            record = model.snapshot({'scenario': 'normal', 'device_id': 'wt_01_node'})['data'][0]
+        self.assertEqual(record['metrics']['wind_speed_m_s'], local.WT01_SYNTHETIC_BASELINE['metrics']['wind_speed_m_s'])
+        self.assertNotEqual(record['metrics']['wind_speed_m_s'], 99)
+        with patch.object(local, 'load_archived_telemetry', return_value=self.base[1:]):
+            model = local.LocalTelemetryModel(clock=lambda: 0.0)
+        self.assertIn('wt_01_node', model.baselines)
 
-    def test_wt04_and_station_generate_changing_stable_normal_telemetry(self):
+    def test_wt01_wt04_and_station_generate_changing_stable_normal_telemetry(self):
         results = []
         for tick in range(12):
             self.clock[0] = 10.0 + tick
             data = self.model.snapshot({'scenario': 'normal', 'device_id': 'wt_01_node'})['data']
             results.append({item['device_id']: item for item in data})
-        turbine = [item['wt_04_node']['metrics'] for item in results]
         station = [item['substation_gw']['metrics'] for item in results]
-        for key in ('wind_speed_m_s', 'rotor_rpm', 'active_power_mw', 'gearbox_oil_temp_c',
-                    'generator_winding_temp_c'):
-            self.assertGreater(len({item[key] for item in turbine}), 1, key)
+        for device in ('wt_01_node', 'wt_04_node'):
+            turbine = [item[device]['metrics'] for item in results]
+            for key in ('wind_speed_m_s', 'rotor_rpm', 'active_power_mw', 'gearbox_oil_temp_c',
+                        'generator_winding_temp_c'):
+                self.assertGreater(len({item[key] for item in turbine}), 1, (device, key))
+            self.assertTrue(all(item['active_power_mw'] >= 0 for item in turbine))
         for key in ('total_farm_power_mw', 'radio_link_utilization_kbps'):
             self.assertGreater(len({item[key] for item in station}), 1, key)
-        self.assertTrue(all(item['connected_turbines_online'] == 40 for item in station))
+        self.assertTrue(all(item['connected_turbines_online'] == len(local.TURBINES) for item in station))
         self.assertTrue(all('is_anomaly' not in record for result in results for record in result.values()))
-        self.assertTrue(all(item['active_power_mw'] >= 0 for item in turbine))
         self.assertEqual(self.base[1]['metrics']['wind_speed_m_s'], 10)
         self.assertEqual(self.base[2]['metrics']['total_farm_power_mw'], 100)
         self.assertEqual(self.model.snapshot({'scenario': 'normal', 'device_id': 'wt_01_node'})['data'],
                          list(results[-1].values()))
 
-    def test_replay_freezes_wt04_and_station_while_normal_values_change(self):
-        for target, key in (('wt_04_node', 'wind_speed_m_s'), ('substation_gw', 'total_farm_power_mw')):
+    def test_replay_freezes_turbines_and_station_while_normal_values_change(self):
+        for target, key in (('wt_01_node', 'wind_speed_m_s'), ('wt_04_node', 'wind_speed_m_s'), ('substation_gw', 'total_farm_power_mw')):
             self.clock[0] = 14.0
             first = self.model.snapshot({'scenario': 'telemetry_replay', 'device_id': target})
             self.clock[0] = 19.0
@@ -107,7 +112,7 @@ class LocalSimulatorTests(unittest.TestCase):
                 with self.subTest(scenario=scenario, target=target):
                     result = self.model.snapshot({'scenario': scenario, 'device_id': target})
                     records = {record['device_id']: record for record in result['data']}
-                    self.assertEqual(set(records), {'wt_01_node', 'wt_04_node', 'substation_gw'})
+                    self.assertEqual(set(records), set(local.DEVICES))
                     self.assertEqual(result['simulation'], {'simulated': True, 'source': 'lokalny_symulator'})
                     for record in records.values():
                         self.assertEqual(record['simulation'], {'simulated': True})
@@ -135,8 +140,9 @@ class LocalSimulatorTests(unittest.TestCase):
                         self.assertEqual(records['wt_04_node']['metrics']['active_power_mw'], 0)
                         self.assertEqual(records['wt_04_node']['metrics']['blade_pitch_target_deg'], 90)
                         self.assertEqual(records['wt_04_node']['metrics']['pitch_control_status'], 'SHUTDOWN')
-                        self.assertEqual(records['substation_gw']['metrics']['total_farm_power_mw'], 97)
-                        self.assertEqual(records['substation_gw']['metrics']['connected_turbines_online'], 40)
+                        self.assertAlmostEqual(records['substation_gw']['metrics']['total_farm_power_mw'],
+                                               self.model.baselines['substation_gw']['metrics']['total_farm_power_mw'] - 3, places=3)
+                        self.assertEqual(records['substation_gw']['metrics']['connected_turbines_online'], len(local.TURBINES))
                     elif scenario == 'telemetry_replay':
                         self.assertEqual(records['wt_04_node']['metrics']['wind_speed_m_s'], 10)
                     elif scenario == 'telemetry_spoof':
@@ -144,7 +150,7 @@ class LocalSimulatorTests(unittest.TestCase):
                     elif scenario == 'telemetry_drop':
                         self.assertNotIn('wind_speed_m_s', records['wt_04_node']['metrics'])
                     else:
-                        self.assertEqual(records['substation_gw']['metrics']['connected_turbines_online'], 40)
+                        self.assertEqual(records['substation_gw']['metrics']['connected_turbines_online'], len(local.TURBINES))
         self.assertEqual(self.base[1]['metrics']['active_power_mw'], 3)
 
     def test_scenario_changes_are_persistent_validated_and_resettable(self):
@@ -170,6 +176,13 @@ class LocalSimulatorTests(unittest.TestCase):
         for scenario in ('cyberattack', 'login_attempts'):
             local.CONFIG.write_text(json.dumps({'scenario': scenario, 'device_id': 'wt_01_node'}), encoding='utf-8')
             self.assertEqual(local.load_config(), local.DEFAULT)
+
+    def test_removed_turbine_configuration_does_not_block_simulator(self):
+        previous = {'scenario': 'grid_disconnect', 'device_id': 'wt_07_node'}
+        local.CONFIG.write_text(json.dumps(previous), encoding='utf-8')
+        self.assertEqual(local.load_config(), local.DEFAULT)
+        self.assertEqual(json.loads(local.CONFIG.read_text(encoding='utf-8')), previous)
+        self.assertEqual(len(self.model.snapshot()['data']), 9)
 
     def test_turbine_faults_change_expected_metrics_and_normal_restores_them(self):
         for target in local.TURBINES:
@@ -217,13 +230,10 @@ class LocalSimulatorTests(unittest.TestCase):
             self.assertEqual(self.model.snapshot({'scenario': 'normal', 'device_id': target}), normal)
 
     def test_replay_repeats_earlier_sample_without_exposing_scenario(self):
-        second = {**self.normal, 'timestamp': 'druga próbka',
-                  'metrics': {**self.normal['metrics'], 'wind_speed_m_s': 19, 'active_power_mw': 5}}
-        self.model.normal.append(second)
-        self.clock[0] += 1
+        self.clock[0] += 10
         normal = self.model.snapshot({'scenario': 'normal', 'device_id': 'wt_01_node'})['data'][0]
         replay = self.model.snapshot({'scenario': 'telemetry_replay', 'device_id': 'wt_01_node'})['data'][0]
-        self.assertEqual(normal['metrics']['wind_speed_m_s'], 19)
+        self.assertNotEqual(normal['metrics']['wind_speed_m_s'], replay['metrics']['wind_speed_m_s'])
         self.assertEqual(replay['metrics']['wind_speed_m_s'], 10)
         self.assertEqual(replay['simulation'], {'simulated': True})
         self.clock[0] += 1
@@ -245,11 +255,11 @@ class LocalSimulatorTests(unittest.TestCase):
                 for turbine in local.TURBINES:
                     self.assertEqual(records[turbine], baseline[turbine])
                 if scenario == 'telemetry_replay':
-                    self.assertEqual(station['metrics']['total_farm_power_mw'], 100)
-                    self.assertEqual(station['metrics']['connected_turbines_online'], 40)
+                    self.assertEqual(station['metrics']['total_farm_power_mw'], baseline['substation_gw']['metrics']['total_farm_power_mw'])
+                    self.assertEqual(station['metrics']['connected_turbines_online'], len(local.TURBINES))
                 if scenario == 'telemetry_spoof':
-                    self.assertEqual(station['metrics']['total_farm_power_mw'], 40)
-                    self.assertEqual(station['metrics']['connected_turbines_online'], 40)
+                    self.assertEqual(station['metrics']['total_farm_power_mw'], round(baseline['substation_gw']['metrics']['total_farm_power_mw'] * .4, 3))
+                    self.assertEqual(station['metrics']['connected_turbines_online'], len(local.TURBINES))
                 if scenario == 'telemetry_drop':
                     self.assertNotIn('total_farm_power_mw', station['metrics'])
                     self.assertNotIn('connected_turbines_online', station['metrics'])
@@ -262,7 +272,7 @@ class LocalSimulatorTests(unittest.TestCase):
                     self.assertEqual(records['wt_01_node']['metrics']['active_power_mw'], 3)
                 if scenario == 'communication_failure':
                     self.assertEqual(station['operation_mode'], 'normal')
-                    self.assertEqual(station['metrics']['total_farm_power_mw'], 100)
+                    self.assertEqual(station['metrics']['total_farm_power_mw'], baseline['substation_gw']['metrics']['total_farm_power_mw'])
                     self.assertEqual(station['metrics']['connected_turbines_online'], 0)
                     self.assertEqual(station['metrics']['radio_link_utilization_kbps'], 0)
                     self.assertEqual(station['metrics']['radio_link_status'], 'OFFLINE')
@@ -299,29 +309,63 @@ class LocalSimulatorTests(unittest.TestCase):
                 self.assertNotIn('gearbox_overheat', station.scenario_tiles)
                 for key in ('telemetry_replay', 'telemetry_spoof', 'telemetry_drop', 'communication_failure'):
                     station.scenario_tiles[key].invoke()
-                    self.assertEqual(local.load_config(), {'scenario': key, 'device_id': 'substation_gw'})
+                    self.assertEqual({key: local.load_config()[key] for key in ('scenario', 'device_id')}, {'scenario': key, 'device_id': 'substation_gw'})
                     self.assertEqual(fetch_telemetry(url)['data'][2]['simulation'], {'simulated': True})
                     self.assertTrue(station.scenario_tiles[key].selected)
                 station.scenario_tiles['failure'].invoke()
                 self.assertTrue(station.scenario_tiles['failure'].selected)
-                self.assertEqual(local.load_config(), {'scenario': 'failure', 'device_id': 'substation_gw'})
+                self.assertEqual({key: local.load_config()[key] for key in ('scenario', 'device_id')}, {'scenario': 'failure', 'device_id': 'substation_gw'})
                 self.assertEqual(fetch_telemetry(url)['data'][2]['metrics']['total_farm_power_mw'], 0)
                 self.assertIn('Zanik zasilania', station.status.get())
                 self.assertEqual(local.load_config()['device_id'], 'substation_gw')
                 turbine = window.device_tiles['wt_01_node']
                 turbine.scenario_tiles['gearbox_overheat'].invoke()
                 self.assertTrue(turbine.scenario_tiles['gearbox_overheat'].selected)
-                self.assertFalse(station.scenario_tiles['failure'].selected)
+                self.assertTrue(station.scenario_tiles['failure'].selected)
                 for key in local.available_scenarios('wt_01_node'):
                     turbine.scenario_tiles[key].invoke()
-                    self.assertEqual(local.load_config(), {'scenario': key, 'device_id': 'wt_01_node'})
+                    self.assertEqual({key: local.load_config()[key] for key in ('scenario', 'device_id')}, {'scenario': key, 'device_id': 'wt_01_node'})
                     self.assertEqual([name for name, tile in turbine.scenario_tiles.items() if tile.selected], [key])
+                turbine.scenario_tiles['normal'].invoke()
+                last_turbine = window.device_tiles['wt_40_node']
+                last_turbine.scenario_tiles['grid_disconnect'].invoke()
+                self.assertEqual({key: local.load_config()[key] for key in ('scenario', 'device_id')}, {'scenario': 'grid_disconnect', 'device_id': 'wt_40_node'})
+                records = {record['device_id']: record for record in fetch_telemetry(url)['data']}
+                self.assertEqual(records['wt_40_node']['metrics']['active_power_mw'], 0)
+                self.assertGreater(records['wt_01_node']['metrics']['active_power_mw'], 0)
                 local.save_config('telemetry_replay', 'wt_04_node')
                 window.refresh_current()
                 self.assertTrue(window.device_tiles['wt_04_node'].scenario_tiles['telemetry_replay'].selected)
+                self.assertTrue(station.scenario_tiles['failure'].selected)
+                station.scenario_tiles['normal'].invoke()
                 self.assertTrue(station.scenario_tiles['normal'].selected)
+                self.assertTrue(window.device_tiles['wt_04_node'].scenario_tiles['telemetry_replay'].selected)
             finally:
                 window.update_idletasks()
+                window.close()
+
+    def test_compact_scenario_tiles_fit_and_keep_their_labels(self):
+        with patch('symulator_lokalny.LocalTelemetryModel', return_value=self.model), \
+             patch('symulator_lokalny.LocalHTTPServer', side_effect=OSError('port zajęty')), \
+             patch('symulator_lokalny.is_local_simulator', return_value=True):
+            window = LocalSimulatorApp()
+            window.attributes('-alpha', 0)
+            try:
+                window.geometry('950x700')
+                window.update()
+                for card in window.device_tiles.values():
+                    for index, tile in enumerate(card.scenario_tiles.values()):
+                        self.assertEqual((tile.grid_info()['row'], tile.grid_info()['column']), divmod(index, 3))
+                        for label in (tile.title, tile.description):
+                            self.assertLessEqual(label.winfo_reqwidth(), label.winfo_width())
+                            self.assertLessEqual(label.winfo_reqheight(), label.winfo_height())
+                window.geometry('1120x760')
+                window.update()
+                tile = window.device_tiles['wt_40_node'].scenario_tiles['normal']
+                self.assertLess(tile.winfo_width(), 120)
+                tile.invoke()
+                self.assertEqual({key: local.load_config()[key] for key in ('scenario', 'device_id')}, {'scenario': 'normal', 'device_id': 'wt_40_node'})
+            finally:
                 window.close()
 
     def test_new_standalone_session_defaults_to_normal(self):
@@ -427,46 +471,17 @@ class LocalSimulatorTests(unittest.TestCase):
             with client_context().wrap_socket(raw, server_hostname='127.0.0.1') as tls:
                 self.assertIn(tls.version(), ('TLSv1.2', 'TLSv1.3'))
 
-    def test_admin_can_select_local_server_and_control_scenario(self):
-        with patch.object(settings, 'SETTINGS', self.root / 'servers.json'):
-            window = AdminApp()
-            window.withdraw()
-            try:
-                window.select_local()
-                self.assertEqual(settings.selected_url(), local.LOCAL_URL)
-                window.sim_scenario.set(local.SCENARIOS['telemetry_replay'])
-                window.sim_device.set(local.TURBINES['wt_04_node'])
-                window.apply_simulation()
-                self.assertEqual(local.load_config(), {'scenario': 'telemetry_replay', 'device_id': 'wt_04_node'})
-                window.sim_scenario.set(local.SCENARIOS['gearbox_overheat'])
-                window.sim_device.set(local.DEVICES['substation_gw'])
-                window._sync_sim_scenarios()
-                self.assertEqual(window.sim_scenario.get(), local.SCENARIOS['normal'])
-                for key in local.TURBINE_ONLY:
-                    self.assertNotIn(local.SCENARIOS[key], window.sim_scenario_box.cget('values'))
-                for key in ('telemetry_replay', 'telemetry_spoof', 'telemetry_drop', 'communication_failure', 'failure'):
-                    self.assertIn(local.SCENARIOS[key], window.sim_scenario_box.cget('values'))
-                window.sim_scenario.set(local.SCENARIOS['failure'])
-                window.apply_simulation()
-                self.assertEqual(local.load_config(), {'scenario': 'failure', 'device_id': 'substation_gw'})
-                window.sim_device.set(local.DEVICES['wt_04_node'])
-                window._sync_sim_scenarios()
-                self.assertEqual(window.sim_scenario.get(), local.SCENARIOS['normal'])
-                for key in local.STATION_ONLY:
-                    self.assertNotIn(local.SCENARIOS[key], window.sim_scenario_box.cget('values'))
-                self.assertIn(local.SCENARIOS['telemetry_spoof'], window.sim_scenario_box.cget('values'))
-                self.assertIn(local.SCENARIOS['telemetry_drop'], window.sim_scenario_box.cget('values'))
-            finally:
-                window.update_idletasks()
-                window.destroy()
-
-    def test_selecting_local_source_does_not_overwrite_existing_profile(self):
+    def test_admin_can_select_local_server_without_overwriting_other_profile(self):
         with patch.object(settings, 'SETTINGS', self.root / 'servers.json'):
             settings.save_settings({'selected': local.LOCAL_NAME, 'servers': {local.LOCAL_NAME: 'https://other.example/api'}})
             window = AdminApp()
             window.withdraw()
             try:
-                window.select_local()
+                local_name = next(name for name, url in window.config_data['servers'].items() if url == local.LOCAL_URL)
+                window.listbox.selection_clear(0, 'end')
+                window.listbox.selection_set(window.names.index(local_name))
+                window.choose()
+                window.save()
                 data = settings.load_settings()
                 self.assertEqual(data['servers'][local.LOCAL_NAME], 'https://other.example/api')
                 self.assertEqual(data['servers'][data['selected']], local.LOCAL_URL)
@@ -493,11 +508,13 @@ class LocalSimulatorTests(unittest.TestCase):
              patch('app.IncidentTelemetryManager', side_effect=lambda: IncidentTelemetryManager(self.root / 'incidents')):
             admin = AdminApp()
             admin.withdraw()
-            admin.select_local()
+            local_name = next(name for name, value in admin.config_data['servers'].items() if value == url)
+            admin.listbox.selection_clear(0, 'end')
+            admin.listbox.selection_set(admin.names.index(local_name))
+            admin.choose()
+            admin.save()
             self.assertEqual(settings.selected_url(), url)
-            admin.sim_scenario.set(local.SCENARIOS['telemetry_replay'])
-            admin.sim_device.set(local.TURBINES['wt_04_node'])
-            admin.apply_simulation()
+            local.save_config('telemetry_replay', 'wt_04_node')
             import socket
             with socket.socket() as sock:
                 sock.bind(('127.0.0.1', 0))
@@ -514,23 +531,19 @@ class LocalSimulatorTests(unittest.TestCase):
                 self.assertIn('SYMULACJA', app.api_status.get())
                 self.assertEqual(app.api_records['wt_04_node']['operation_mode'], 'normal')
                 self.assertNotIn('is_anomaly', app.api_records['wt_04_node'])
-                admin.sim_scenario.set(local.SCENARIOS['grid_disconnect'])
-                admin.apply_simulation()
+                local.save_config('grid_disconnect', 'wt_04_node')
                 deadline = time.monotonic() + 5
                 while time.monotonic() < deadline and app.api_records['wt_04_node']['metrics']['active_power_mw'] != 0:
                     app.update()
                     time.sleep(.02)
                 self.assertEqual(app.api_records['wt_04_node']['metrics']['active_power_mw'], 0)
-                admin.sim_scenario.set(local.SCENARIOS['normal'])
-                admin.apply_simulation()
+                local.save_config('normal', 'wt_04_node')
                 deadline = time.monotonic() + 5
                 while time.monotonic() < deadline and app.api_records['wt_04_node']['metrics']['active_power_mw'] == 0:
                     app.update()
                     time.sleep(.02)
                 self.assertGreater(app.api_records['wt_04_node']['metrics']['active_power_mw'], 0)
-                admin.sim_device.set(local.DEVICES['substation_gw'])
-                admin.sim_scenario.set(local.SCENARIOS['failure'])
-                admin.apply_simulation()
+                local.save_config('failure', 'substation_gw')
                 deadline = time.monotonic() + 5
                 while time.monotonic() < deadline and app.api_records['substation_gw']['metrics']['total_farm_power_mw'] != 0:
                     app.update()
@@ -547,7 +560,7 @@ class LocalSimulatorTests(unittest.TestCase):
                 reports = list((self.root / 'incidents').glob('*.jsonl'))
                 self.assertEqual(reports, [])
                 history = list((self.root / 'history').rglob('*.jsonl'))
-                self.assertEqual(len(history), 3)
+                self.assertEqual(len(history), len(local.DEVICES))
                 self.assertTrue(all(json.loads(p.read_text(encoding='utf-8').splitlines()[0])['pomiar']['simulation']['simulated'] for p in history))
             finally:
                 if not app.closing:

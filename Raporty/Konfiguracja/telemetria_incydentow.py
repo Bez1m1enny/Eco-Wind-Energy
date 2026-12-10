@@ -77,6 +77,22 @@ class IncidentTelemetryManager:
             text = ''.join(json.dumps(line, ensure_ascii=False, allow_nan=False) + '\n' for line in lines)
             self.directory.mkdir(parents=True, exist_ok=True)
             with incident['path'].open('a+b') as stream:
+                stream.seek(0, 2)
+                if incident['initialized'] and stream.tell() == 0:
+                    # Raport mógł zostać usunięty w trakcie incydentu. Nowy
+                    # plik musi mieć identyfikację, ale nie odtwarza usuniętych próbek.
+                    observed = self._now()
+                    header = {**incident['header'], 'odtworzony_po_usunieciu': True,
+                              'warunki_czasowe_spelnione': False, 'liczba_probek_przed': 0,
+                              'liczba_bledow_api_przed': 0,
+                              'opis': 'Wcześniejszy plik usunięto; zapis wznowiono bez wcześniejszych próbek.'}
+                    restored = [header, self._line('POCZATEK_ANOMALII', observed,
+                                urzadzenie=incident['device'], odtworzony_po_usunieciu=True)]
+                    if incident['end'] is not None and not incident['end_pending']:
+                        restored.append(self._line('KONIEC_ANOMALII', observed,
+                                                   urzadzenie=incident['device'], odtworzony_po_usunieciu=True))
+                    text = ''.join(json.dumps(line, ensure_ascii=False, allow_nan=False) + '\n'
+                                   for line in restored) + text
                 if incident['write_failed']:
                     self._remove_partial_line(stream)
                 stream.write(text.encode('utf-8'))

@@ -123,29 +123,29 @@ class FullWindowLayoutTests(unittest.TestCase):
         self.app.update()
         self.addCleanup(self.app.close)
 
-    def test_chart_and_json_are_aligned_below_device_cards(self):
+    def test_chart_is_hidden_and_json_has_separate_tab(self):
         charts = self.app.api_charts
-        self.assertTrue(charts.winfo_ismapped())
-        self.assertGreater(charts.winfo_rooty(), self.app.tiles_frame.winfo_rooty())
-        self.assertGreaterEqual(charts.canvas.winfo_height(), 60)
-        json_card = self.app.api_json.master.master
-        self.assertEqual(charts.winfo_rooty(), json_card.winfo_rooty())
-        self.assertEqual(charts.winfo_height(), json_card.winfo_height())
-        self.assertGreater(charts.winfo_width(), json_card.winfo_width())
-        self.assertGreaterEqual(json_card.winfo_width(), 290)
+        self.assertFalse(charts.winfo_ismapped())
+        self.assertIn(str(self.app.json_panel), self.app.notebook.tabs())
+        self.assertFalse(self.app.json_panel.winfo_ismapped())
         self.assertFalse(charts.button_frame.winfo_ismapped())
-        self.assertEqual(len(self.app.device_cards), 3)
+        self.assertEqual(len(self.app.device_cards), 9)
+        self.assertEqual(len(self.app.json_panel.cards), 9)
         self.assertIn('archiwalny', charts.legend['wt_04_node'].cget('text').lower())
-        height = charts.canvas.winfo_height()
         self.app.geometry('1400x850')
         self.app.update()
-        self.assertGreater(charts.canvas.winfo_height(), height)
+        self.assertFalse(charts.winfo_ismapped())
+        self.app.notebook.select(self.app.json_panel)
+        self.app.update()
+        self.assertTrue(self.app.json_panel.winfo_ismapped())
 
-    def test_device_tiles_and_chart_fit_at_full_hd(self):
+    def test_device_tiles_fit_at_full_hd(self):
         self.app.geometry('1920x1080')
         self.app.update()
-        self.assertFalse(hasattr(self.app, 'tiles_scrollbar'))
-        self.assertGreaterEqual(self.app.api_charts.canvas.winfo_height(), 60)
+        self.app._fit_device_grid()
+        self.app.update()
+        self.assertEqual(self.app.tiles_canvas.yview(), (0.0, 1.0))
+        self.assertFalse(self.app.api_charts.winfo_ismapped())
         for card in self.app.device_cards.values():
             for tile in card.tiles.values():
                 self.assertTrue(tile.winfo_ismapped())
@@ -153,7 +153,7 @@ class FullWindowLayoutTests(unittest.TestCase):
                                      card.winfo_rootx() + card.winfo_width())
 
     def test_simulator_measurements_fit_without_scroll_at_common_sizes(self):
-        model = LocalTelemetryModel(baselines=load_archived_telemetry(), normal_frames=[])
+        model = LocalTelemetryModel(baselines=load_archived_telemetry())
         records = model.snapshot({'scenario': 'gearbox_overheat', 'device_id': 'wt_04_node'})['data']
         self.app.api_records = {record['device_id']: record for record in records}
         self.app.api_current_ids = set(self.app.api_records)
@@ -163,10 +163,19 @@ class FullWindowLayoutTests(unittest.TestCase):
             with self.subTest(size=size):
                 self.app.geometry(size)
                 self.app.update()
-                self.assertFalse(hasattr(self.app, 'tiles_scrollbar'))
-                self.assertGreaterEqual(self.app.api_charts.canvas.winfo_height(), 60)
-                self.assertTrue(self.app.api_json.winfo_ismapped())
+                self.app._fit_device_grid()
+                self.app.update()
+                self.assertFalse(self.app.api_charts.winfo_ismapped())
+                self.assertFalse(self.app.json_panel.winfo_ismapped())
                 self.assertFalse(hasattr(self.app, 'device_status_card'))
+                self.assertEqual((self.app.device_cards['substation_gw'].grid_info()['row'],
+                                  self.app.device_cards['substation_gw'].grid_info()['column']), (0, 0))
+                self.assertEqual((self.app.device_cards['wt_01_node'].grid_info()['row'],
+                                  self.app.device_cards['wt_01_node'].grid_info()['column']), (0, 1))
+                self.assertEqual((self.app.device_cards['wt_40_node'].grid_info()['row'],
+                                  self.app.device_cards['wt_40_node'].grid_info()['column']), (2, 2))
+                if size == '1920x1080':
+                    self.assertEqual(self.app.tiles_canvas.yview(), (0.0, 1.0))
                 for card in self.app.device_cards.values():
                     self.assertEqual(card.freshness.get(), 'AKTUALNE DANE')
                     self.assertEqual(card.device_status.get(), 'BRAK OCENY')
@@ -186,7 +195,7 @@ class FullWindowLayoutTests(unittest.TestCase):
                             self.assertLessEqual(label.winfo_reqheight(), label.winfo_height(), tile.key)
                     self.assertLessEqual(card.detail_label.winfo_reqheight(), card.detail_label.winfo_height())
         self.app.device_cards['wt_04_node'].tiles['pitch_control_status']._clicked()
-        self.assertIn(('wt_04_node', 'pitch_control_status'), self.app.selected_tiles)
+        self.assertEqual(self.app.selected_tiles, set())
         self.assertEqual(self.app.device_cards['wt_01_node'].tiles['grid_breaker_status'].value.cget('text'), 'Załączony')
         self.assertEqual(self.app.api_records['wt_01_node']['metrics']['grid_breaker_status'], 'CLOSED_SYNCHRONIZED')
 

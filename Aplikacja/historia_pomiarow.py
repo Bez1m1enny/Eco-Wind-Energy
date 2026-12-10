@@ -7,15 +7,13 @@ import re
 import time
 
 from project_paths import PROJECT_ROOT
+from devices import DEVICES
+import report_settings
 from Raporty.Konfiguracja.telemetria_incydentow import IncidentTelemetryManager
 
 
 HISTORY_DIR = PROJECT_ROOT / 'Raporty' / 'Historia pomiarów'
-DEVICE_NAMES = {
-    'wt_01_node': 'Turbina WT-01',
-    'wt_04_node': 'Turbina WT-04',
-    'substation_gw': 'Stacja transformatorowa',
-}
+DEVICE_NAMES = dict(DEVICES)
 
 
 def device_folder(device_id):
@@ -28,12 +26,18 @@ def device_folder(device_id):
 
 
 class MeasurementHistoryManager:
-    """Dopisuj pełne odczyty do dwuminutowych plików JSON Lines.
+    """Dopisuj pełne odczyty do okresowych plików JSON Lines.
 
     Okresy liczone są od uruchomienia rejestru zegarem monotonicznym. Plik
     powstaje przy pierwszym odczycie w danym okresie, nie dla brakujących danych.
     """
-    def __init__(self, directory=None, *, monotonic=None, interval=120):
+    def __init__(self, directory=None, *, monotonic=None, interval=None):
+        self.configured_interval = interval is None
+        if interval is None:
+            try:
+                interval = report_settings.load_interval()
+            except ValueError:
+                interval = report_settings.DEFAULT_INTERVAL
         if interval <= 0:
             raise ValueError('Okres raportu musi być dodatni.')
         self.directory = Path(directory) if directory is not None else HISTORY_DIR
@@ -49,6 +53,16 @@ class MeasurementHistoryManager:
         if not isinstance(payload, dict) or not isinstance(payload.get('data'), list):
             raise ValueError('Oczekiwano odpowiedzi API z listą urządzeń.')
         now = self.monotonic() if received_monotonic is None else received_monotonic
+        if self.configured_interval:
+            try:
+                interval = report_settings.load_interval()
+                if interval != self.interval:
+                    self.interval = float(interval)
+                    self.started = now
+                    self.files.clear()
+            except ValueError:
+                # Zachowaj ostatni poprawny okres przy niedostępnej konfiguracji.
+                pass
         observed = received_at if received_at is not None else datetime.now(timezone.utc)
         if observed.utcoffset() is None:
             raise ValueError('Czas odbioru musi zawierać strefę czasową.')

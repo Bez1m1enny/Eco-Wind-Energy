@@ -312,9 +312,12 @@ class MLGuiIntegrationTests(unittest.TestCase):
                     window.update_idletasks()
 
                 try:
-                    # Zakładka Analiza ML istnieje w głównym oknie.
-                    tab_titles = [window.notebook.tab(tab, 'text') for tab in window.notebook.tabs()]
-                    self.assertIn('Analiza ML', tab_titles)
+                    # Panele są ukryte, ale analiza nadal przetwarza dane.
+                    tab_states = {window.notebook.tab(tab, 'text'): window.notebook.tab(tab, 'state')
+                                  for tab in window.notebook.tabs()}
+                    self.assertEqual(tab_states['Analiza ML'], 'hidden')
+                    self.assertEqual(tab_states['Połączenie MQTT'], 'hidden')
+                    self.assertEqual(tab_states['Telemetria API'], 'normal')
 
                     push('normal')
                     self.assertEqual(window.device_cards['wt_01_node'].device_status.get(), 'BEZ ANOMALII')
@@ -326,7 +329,7 @@ class MLGuiIntegrationTests(unittest.TestCase):
                     self.assertIn('Przegrzanie przekładni', window.api_anomaly_summary.get())
                     self.assertTrue(any(call.args[2] == 'wt_01_node' and call.args[3] == 'poczatek'
                                         for call in logger.call_args_list))
-                    self.assertEqual(len(window.ml_panel.pred_tree.get_children()), 3)
+                    self.assertEqual(len(window.ml_panel.pred_tree.get_children()), 9)
 
                     push('normal')
                     self.assertEqual(window.device_cards['wt_01_node'].device_status.get(), 'BEZ ANOMALII')

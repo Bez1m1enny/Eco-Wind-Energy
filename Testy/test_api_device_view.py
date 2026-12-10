@@ -23,8 +23,8 @@ class ApiDeviceViewTests(unittest.TestCase):
         source_patch.start()
         self.addCleanup(source_patch.stop)
         self.archived = [
-            sample('ndt_xray_01', True, '2026-11-28T14:35:19Z'),
-            sample('ndt_ut_02', True, '2026-11-28T14:35:19Z'),
+            sample('wt_04_node', True, '2026-11-28T14:35:19Z'),
+            sample('wt_09_node', True, '2026-11-28T14:35:19Z'),
         ]
         archive_patch = patch('app.load_archived_telemetry', return_value=self.archived)
         request_patch = patch.object(EcoWindApp, 'api_request')
@@ -57,33 +57,33 @@ class ApiDeviceViewTests(unittest.TestCase):
 
     def freshness(self):
         return {device: card.freshness.get().capitalize()
-                for device, card in self.app.device_cards.items()}
+                for device, card in self.app.device_cards.items() if device in self.app.api_records}
 
     def test_live_and_archived_records_survive_refresh_and_failure(self):
         wt = sample('wt_01_node', True, '2026-11-28T16:22:01Z')
         self.receive([wt])
         self.assertEqual(self.freshness(), {
             'wt_01_node': 'Aktualne dane',
-            'ndt_xray_01': 'Dane archiwalne',
-            'ndt_ut_02': 'Dane archiwalne',
+            'wt_04_node': 'Dane archiwalne',
+            'wt_09_node': 'Dane archiwalne',
         })
         self.assertEqual([(c.args[2], c.args[3]) for c in self.logger.call_args_list],
                          [('wt_01_node', 'poczatek')])
 
-        # Wcześniejsza próbka X-Ray nie powoduje zapisu; dopiero aktualny
+        # Wcześniejsza próbka WT-04 nie powoduje zapisu; dopiero aktualny
         # odczyt z serwera może zapoczątkować nowe zdarzenie w dzienniku.
-        xray = sample('ndt_xray_01', True, '2026-11-28T16:22:02Z')
+        xray = sample('wt_04_node', True, '2026-11-28T16:22:02Z')
         self.receive([xray])
         self.assertEqual(self.freshness(), {
             'wt_01_node': 'Dane archiwalne',
-            'ndt_xray_01': 'Aktualne dane',
-            'ndt_ut_02': 'Dane archiwalne',
+            'wt_04_node': 'Aktualne dane',
+            'wt_09_node': 'Dane archiwalne',
         })
         self.assertEqual([(c.args[2], c.args[3]) for c in self.logger.call_args_list],
-                         [('wt_01_node', 'poczatek'), ('ndt_xray_01', 'poczatek')])
+                         [('wt_01_node', 'poczatek'), ('wt_04_node', 'poczatek')])
 
         self.receive(error='timeout')
-        self.assertEqual(set(self.freshness()), {'wt_01_node', 'ndt_xray_01', 'ndt_ut_02'})
+        self.assertEqual(set(self.freshness()), {'wt_01_node', 'wt_04_node', 'wt_09_node'})
         self.assertTrue(all(value == 'Dane archiwalne' for value in self.freshness().values()))
         self.assertEqual(self.logger.call_count, 2)
 
@@ -91,30 +91,30 @@ class ApiDeviceViewTests(unittest.TestCase):
         wt['timestamp'] = '2026-11-28T16:22:03Z'
         self.receive([wt])
         self.assertEqual(self.freshness()['wt_01_node'], 'Aktualne dane')
-        self.assertEqual(self.freshness()['ndt_ut_02'], 'Dane archiwalne')
+        self.assertEqual(self.freshness()['wt_09_node'], 'Dane archiwalne')
         self.assertEqual([(c.args[2], c.args[3]) for c in self.logger.call_args_list],
-                         [('wt_01_node', 'poczatek'), ('ndt_xray_01', 'poczatek'),
+                         [('wt_01_node', 'poczatek'), ('wt_04_node', 'poczatek'),
                           ('wt_01_node', 'koniec')])
 
     def test_device_status_follows_current_records_anomalies_and_connection(self):
         wt = sample('wt_01_node', True, '2026-11-28T16:22:01Z')
-        xray = sample('ndt_xray_01', False, '2026-11-28T16:22:01Z')
-        unclassified = sample('ndt_ut_02', None, '2026-11-28T16:22:01Z')
+        xray = sample('wt_04_node', False, '2026-11-28T16:22:01Z')
+        unclassified = sample('wt_09_node', None, '2026-11-28T16:22:01Z')
         self.receive([wt, xray, unclassified])
         def status(device):
             return self.app.device_cards[device].device_status.get()
         self.assertEqual(status('wt_01_node'), 'ANOMALIA')
-        self.assertEqual(status('ndt_xray_01'), 'BEZ ANOMALII')
-        self.assertEqual(status('ndt_ut_02'), 'BRAK OCENY')
+        self.assertEqual(status('wt_04_node'), 'BEZ ANOMALII')
+        self.assertEqual(status('wt_09_node'), 'BRAK OCENY')
         self.app.select_metric('wt_01_node', 'value')
-        self.app.select_device('ndt_xray_01')
-        self.assertEqual(self.app.selected_device, 'ndt_xray_01')
+        self.app.select_device('wt_04_node')
+        self.assertEqual(self.app.selected_device, 'wt_04_node')
         self.assertEqual(self.app.selected_tiles, {('wt_01_node', 'value')})
         self.receive([xray])
         self.assertEqual(status('wt_01_node'), 'NIEZNANY')
-        self.assertEqual(status('ndt_ut_02'), 'NIEZNANY')
+        self.assertEqual(status('wt_09_node'), 'NIEZNANY')
         self.assertEqual(self.app.device_cards['wt_01_node'].freshness_label.winfo_manager(), 'pack')
-        self.assertFalse(self.app.device_cards['ndt_xray_01'].freshness_label.winfo_manager())
+        self.assertFalse(self.app.device_cards['wt_04_node'].freshness_label.winfo_manager())
         self.receive(error='timeout')
         self.assertTrue(all(card.device_status.get() == 'NIEZNANY' for card in self.app.device_cards.values()))
 

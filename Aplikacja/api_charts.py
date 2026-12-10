@@ -7,6 +7,7 @@ import time
 import tkinter as tk
 from tkinter import ttk, font
 import ui_theme as theme
+from devices import TURBINES, device_sort_key
 
 
 METRIC_LABELS = {
@@ -272,7 +273,11 @@ class ComparisonChart(ttk.LabelFrame):
         self._tick_timer = self.after(self.FRAME_INTERVAL_MS, self._tick)
 
     def _cancel_tick(self, event):
-        if event.widget is self and self._tick_timer is not None:
+        if event.widget is self:
+            self.stop_animation()
+
+    def stop_animation(self):
+        if self._tick_timer is not None:
             self.after_cancel(self._tick_timer)
             self._tick_timer = None
 
@@ -549,7 +554,7 @@ class TelemetryChart(ComparisonChart):
                ('wt_04_node', 'WT-04', '#8b5bb2'),
                ('substation_gw', 'Stacja transformatorowa', '#346fa4'))
     EXCLUDED_PARAMETERS = frozenset()
-    TURBINES = ('wt_01_node', 'wt_04_node')
+    TURBINES = tuple(TURBINES)
     TITLE = '  Wykres  '
 
     def __init__(self, master, **kwargs):
@@ -563,7 +568,10 @@ class TelemetryChart(ComparisonChart):
     def register_device(self, device_id, name):
         if any(key == device_id for key, _, _ in self.DEVICES):
             return
-        color = '#b06d36'
+        colors = ('#087e78', '#346fa4', '#b06d36', '#8b5bb2', '#b24d65',
+                  '#568d43', '#8b6a30', '#b044a2', '#24747c', '#b46624',
+                  '#4c64b5', '#a54e36', '#527937', '#794aa2', '#217685')
+        color = colors[list(self.TURBINES).index(device_id) % len(colors)] if device_id in self.TURBINES else '#b06d36'
         self.DEVICES = (*self.DEVICES, (device_id, name, color))
         self.legend[device_id] = ttk.Label(self.legend_row, text=f'{name}: oczekiwanie na dane',
                                            style='Surface.TLabel', foreground=color,
@@ -571,8 +579,8 @@ class TelemetryChart(ComparisonChart):
 
     def select_plots(self, device_ids, parameter):
         group = tuple(device_ids)
-        if len(group) == 2 and set(group) == set(self.TURBINES):
-            group = self.TURBINES
+        if len(group) == 2 and all(device in self.TURBINES for device in group):
+            group = tuple(sorted(group, key=device_sort_key))
         self._forced_parameter = parameter or None
         self._requested_group = group
         self.selected_parameter.set(parameter or '')
@@ -613,12 +621,12 @@ class TelemetryChart(ComparisonChart):
         displayed = tuple(device for device in self._displayed_group if device in active)
         if not displayed and len(self._displayed_group) == 1:
             displayed = self._displayed_group
-        if set(displayed) == set(self.TURBINES):
-            name = 'Turbiny WT-01 i WT-04'
+        if len(displayed) == 2 and all(device in self.TURBINES for device in displayed):
+            name = 'Turbiny ' + ' i '.join('WT-' + device.split('_')[1] for device in displayed)
         elif len(displayed) == 1:
             device_id = displayed[0]
             if device_id in self.TURBINES:
-                name = 'Turbina WT-01' if device_id == 'wt_01_node' else 'Turbina WT-04'
+                name = TURBINES[device_id]
             else:
                 name = next((label for key, label, _ in self.DEVICES if key == device_id), device_id)
         else:

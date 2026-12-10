@@ -166,10 +166,15 @@ class BrokerIntegrationTests(unittest.TestCase):
             window.withdraw()
             try:
                 deadline = time.monotonic() + 8
-                while time.monotonic() < deadline and not window.mqtt.is_connected:
+                while time.monotonic() < deadline and not (window.mqtt.is_connected and window.api_bridge.is_ready):
                     window.update()
                     time.sleep(.02)
                 self.assertTrue(window.mqtt.is_connected, window.broker_status.get())
+                self.assertTrue(window.api_bridge.is_ready)
+                tabs = {window.notebook.tab(tab, 'text'): window.notebook.tab(tab, 'state')
+                        for tab in window.notebook.tabs()}
+                self.assertEqual(tabs['Połączenie MQTT'], 'hidden')
+                self.assertEqual(tabs['Analiza ML'], 'hidden')
                 self.assertEqual(window.mqtt_host.get(), '127.0.0.1')
                 self.assertTrue(window.mqtt_password.get())
             finally:

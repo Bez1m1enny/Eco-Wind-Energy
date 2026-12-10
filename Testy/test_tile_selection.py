@@ -7,6 +7,7 @@ import unittest
 from unittest.mock import patch
 
 from app import DEFAULT_URL, EcoWindApp
+from telemetry_tiles import DeviceCard
 
 
 class TileSelectionTests(unittest.TestCase):
@@ -25,12 +26,22 @@ class TileSelectionTests(unittest.TestCase):
         worker.errors = Queue()
         worker.is_alive.return_value = False
         self.addCleanup(patch.stopall)
+        def chart_card(*args, **kwargs):
+            kwargs['metric_selectable'] = True
+            return DeviceCard(*args, **kwargs)
+        patch('app.DeviceCard', side_effect=chart_card).start()
         try:
             with patch.object(EcoWindApp, 'api_request'):
                 self.app = EcoWindApp()
         except tk.TclError as exc:
             self.skipTest(f'Interfejs Tk jest niedostępny: {exc}')
         self.addCleanup(self.app.close)
+        # Wykres jest widoczny wyłącznie w tym teście; usuń go przed
+        # zamknięciem okna, tak jak w zwykłym widoku bez wykresu.
+        self.addCleanup(self.app.api_charts.destroy)
+        self.app.after_cancel(self.app.api_timer)
+        self.app.api_timer = None
+        self.app.api_charts.pack(side='bottom', fill='both', expand=True, before=self.app.tiles_container)
         self.app.update()
 
     def record(self, device_id, wind, rotor):

@@ -53,7 +53,7 @@ class AutoSimulatorTests(unittest.TestCase):
         self.manager = None
 
     def model(self):
-        return local.LocalTelemetryModel(baselines=self.base, normal_frames=[self.normal],
+        return local.LocalTelemetryModel(baselines=self.base,
                                          utcnow=lambda: datetime.now(timezone.utc))
 
     def tearDown(self):
@@ -69,7 +69,10 @@ class AutoSimulatorTests(unittest.TestCase):
             try:
                 self.assertIn(local.LOCAL_NAME, admin.names)
                 self.assertEqual(settings.selected_url(), settings.DEFAULT_URL)
-                admin.select_local()
+                admin.listbox.selection_clear(0, 'end')
+                admin.listbox.selection_set(admin.names.index(local.LOCAL_NAME))
+                admin.choose()
+                admin.save()
                 self.assertEqual(settings.selected_url(), local.LOCAL_URL)
                 self.assertEqual(settings.load_settings()['servers']['API'], settings.DEFAULT_URL)
             finally:
@@ -88,7 +91,7 @@ class AutoSimulatorTests(unittest.TestCase):
         self.assertTrue(wait_for(lambda: not is_local_simulator(self.port)))
         self.manager.set_enabled(True)
         self.assertTrue(wait_for(lambda: is_local_simulator(self.port)))
-        self.assertEqual(local.load_config(), {'scenario': 'telemetry_replay', 'device_id': 'wt_04_node'})
+        self.assertEqual({key: local.load_config()[key] for key in ('scenario', 'device_id')}, {'scenario': 'telemetry_replay', 'device_id': 'wt_04_node'})
         self.manager.stop()
         self.assertFalse(is_local_simulator(self.port))
 
@@ -103,7 +106,7 @@ class AutoSimulatorTests(unittest.TestCase):
         kind, message = self.manager.events.get(timeout=5)
         self.assertEqual(kind, 'ready', message)
         self.assertIn('innym oknie', message)
-        self.assertEqual(local.load_config(), {'scenario': 'grid_disconnect', 'device_id': 'wt_04_node'})
+        self.assertEqual({key: local.load_config()[key] for key in ('scenario', 'device_id')}, {'scenario': 'grid_disconnect', 'device_id': 'wt_04_node'})
         self.manager.set_enabled(False)
         self.assertTrue(is_local_simulator(self.port))
         self.manager.set_enabled(True)
@@ -111,7 +114,7 @@ class AutoSimulatorTests(unittest.TestCase):
         external.server_close()
         thread.join(2)
         self.assertTrue(wait_for(lambda: self.manager._server is not None and is_local_simulator(self.port)))
-        self.assertEqual(local.load_config(), {'scenario': 'grid_disconnect', 'device_id': 'wt_04_node'})
+        self.assertEqual({key: local.load_config()[key] for key in ('scenario', 'device_id')}, {'scenario': 'grid_disconnect', 'device_id': 'wt_04_node'})
 
     def test_unrelated_server_on_port_is_not_treated_as_simulator(self):
         with socket.socket() as other:
@@ -145,10 +148,10 @@ class AutoSimulatorTests(unittest.TestCase):
             window.withdraw()
             try:
                 self.assertIn('już działa', window.server_status.get())
-                self.assertEqual(local.load_config(), {'scenario': 'grid_disconnect', 'device_id': 'wt_01_node'})
+                self.assertEqual({key: local.load_config()[key] for key in ('scenario', 'device_id')}, {'scenario': 'grid_disconnect', 'device_id': 'wt_01_node'})
                 self.assertTrue(window.device_tiles['wt_01_node'].scenario_tiles['grid_disconnect'].selected)
                 window.device_tiles['wt_04_node'].scenario_tiles['telemetry_replay'].invoke()
-                self.assertEqual(local.load_config(), {'scenario': 'telemetry_replay', 'device_id': 'wt_04_node'})
+                self.assertEqual({key: local.load_config()[key] for key in ('scenario', 'device_id')}, {'scenario': 'telemetry_replay', 'device_id': 'wt_04_node'})
             finally:
                 window.update_idletasks()
                 window.close()
@@ -167,10 +170,10 @@ class AutoSimulatorTests(unittest.TestCase):
             local.save_config('normal', 'wt_01_node')
             self.manager = LocalSimulatorManager(self.port, model_factory=self.model)
             broker = LocalBroker(broker_port, data_dir=self.root / 'broker')
-            window = EcoWindApp(broker=broker, local_simulator=self.manager)
+            window = EcoWindApp(broker=broker, local_simulator=self.manager, ml_enabled=False)
             window.withdraw()
             try:
-                self.assertTrue(wait_for(lambda: len(window.api_current_ids) == 3, 10, window.update), window.api_status.get())
+                self.assertTrue(wait_for(lambda: len(window.api_current_ids) == len(local.DEVICES), 15, window.update), window.api_status.get())
                 self.assertIn('SYMULACJA', window.api_status.get())
                 self.assertTrue(wait_for(lambda: sum(len(v) for v in window.api_charts.history.samples.values()) >= 6,
                                          5, window.update))
@@ -183,6 +186,21 @@ class AutoSimulatorTests(unittest.TestCase):
                     controller = LocalSimulatorApp()
                     controller.withdraw()
                     try:
+                        controller.device_tiles['wt_01_node'].scenario_tiles['gearbox_overheat'].invoke()
+                        controller.device_tiles['wt_04_node'].scenario_tiles['generator_overheat'].invoke()
+                        controller.device_tiles['substation_gw'].scenario_tiles['communication_failure'].invoke()
+                        def simultaneous():
+                            records = window.api_records
+                            return (records['wt_01_node']['metrics'].get('gearbox_oil_temp_c', 0) > 88 and
+                                    records['wt_04_node']['metrics'].get('generator_winding_temp_c', 0) > 110 and
+                                    records['substation_gw']['metrics'].get('radio_link_status') == 'OFFLINE')
+                        self.assertTrue(wait_for(simultaneous, 8, window.update))
+                        self.assertTrue(all(controller.device_tiles[device].scenario_tiles[scenario].selected
+                                            for device, scenario in (('wt_01_node', 'gearbox_overheat'),
+                                                                     ('wt_04_node', 'generator_overheat'),
+                                                                     ('substation_gw', 'communication_failure'))))
+                        for device in ('wt_01_node', 'wt_04_node', 'substation_gw'):
+                            controller.device_tiles[device].scenario_tiles['normal'].invoke()
                         def activate(device, scenario):
                             before = window.api_records[device]['sequence_id']
                             controller.device_tiles[device].scenario_tiles[scenario].invoke()
@@ -203,8 +221,8 @@ class AutoSimulatorTests(unittest.TestCase):
                                     }
                                 else:
                                     checks = {
-                                        'telemetry_replay': lambda: metrics.get('total_farm_power_mw') == 100,
-                                        'telemetry_spoof': lambda: 0 < metrics.get('total_farm_power_mw', 0) < 50,
+                                        'telemetry_replay': lambda: metrics.get('total_farm_power_mw') == self.model().baselines['substation_gw']['metrics']['total_farm_power_mw'],
+                                        'telemetry_spoof': lambda: 0 < metrics.get('total_farm_power_mw', 0) < 30,
                                         'telemetry_drop': lambda: 'total_farm_power_mw' not in metrics,
                                         'failure': lambda: metrics.get('station_power_status') == 'OUTAGE',
                                         'communication_failure': lambda: metrics.get('radio_link_status') == 'OFFLINE' and metrics.get('station_power_status') == 'OK',
@@ -242,10 +260,10 @@ class AutoSimulatorTests(unittest.TestCase):
                         for scenario in ('telemetry_replay', 'telemetry_spoof', 'telemetry_drop'):
                             metrics = activate('substation_gw', scenario)
                             if scenario == 'telemetry_replay':
-                                self.assertEqual(metrics['total_farm_power_mw'], 100)
+                                self.assertEqual(metrics['total_farm_power_mw'], self.model().baselines['substation_gw']['metrics']['total_farm_power_mw'])
                             if scenario == 'telemetry_spoof':
                                 self.assertGreater(metrics['total_farm_power_mw'], 0)
-                                self.assertLess(metrics['total_farm_power_mw'], 50)
+                                self.assertLess(metrics['total_farm_power_mw'], 30)
                                 window.select_metric('substation_gw', 'total_farm_power_mw')
                                 self.assertTrue(window.api_charts.history.points('substation_gw', 'total_farm_power_mw'))
                             if scenario == 'telemetry_drop':
@@ -258,8 +276,8 @@ class AutoSimulatorTests(unittest.TestCase):
                             if scenario == 'failure':
                                 self.assertEqual(metrics['total_farm_power_mw'], 0)
                             else:
-                                self.assertGreater(metrics['total_farm_power_mw'], 90)
-                                self.assertLess(metrics['total_farm_power_mw'], 110)
+                                self.assertGreater(metrics['total_farm_power_mw'], 15)
+                                self.assertLess(metrics['total_farm_power_mw'], 60)
                             self.assertEqual(metrics['station_power_status'], power_status)
                             self.assertEqual(metrics['radio_link_status'], 'OFFLINE')
                         metrics = activate('wt_01_node', 'generator_overheat')
@@ -277,7 +295,7 @@ class AutoSimulatorTests(unittest.TestCase):
                 self.assertTrue(wait_for(lambda: not is_local_simulator(self.port, timeout=.1), 5, window.update))
                 data['selected'] = 'Lokalny'
                 settings.save_settings(data)
-                self.assertTrue(wait_for(lambda: len(window.api_current_ids) == 3, 10, window.update))
+                self.assertTrue(wait_for(lambda: len(window.api_current_ids) == len(local.DEVICES), 15, window.update))
                 self.assertEqual(window.api_records['wt_01_node']['operation_mode'], 'normal')
                 self.assertEqual(window.api_records['wt_01_node']['metrics']['active_power_mw'], 0)
                 window.close()
@@ -287,7 +305,7 @@ class AutoSimulatorTests(unittest.TestCase):
                     window.update()
                     time.sleep(.01)
                 paths = list((self.root / 'history').rglob('*.jsonl'))
-                self.assertGreaterEqual(len(paths), 3)
+                self.assertGreaterEqual(len(paths), len(local.DEVICES))
                 self.assertTrue(all(json.loads(path.read_text(encoding='utf-8').splitlines()[0])['pomiar']['simulation']['simulated'] for path in paths))
             finally:
                 if not window.closing:

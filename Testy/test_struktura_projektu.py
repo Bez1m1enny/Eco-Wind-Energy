@@ -54,14 +54,9 @@ class ProjectStructureTests(unittest.TestCase):
         for key in ('app', 'admin', 'sim'):
             self.assertEqual(Path(loaded[key]).parent, APPLICATION)
 
-    def test_administration_launches_simulator_from_new_location(self):
-        window = SimpleNamespace(sim_status=Mock())
-        with patch('administracja.subprocess.Popen') as launch:
-            AdminApp.launch_simulator(window)
-        command = launch.call_args.args[0]
-        self.assertEqual(Path(command[1]), APPLICATION / 'symulator_lokalny.py')
-        self.assertEqual(Path(launch.call_args.kwargs['cwd']), ROOT)
-        window.sim_status.set.assert_called_once()
+    def test_simulator_remains_available_as_separate_launcher(self):
+        self.assertTrue((APPLICATION / 'symulator_lokalny.py').is_file())
+        self.assertIn('Aplikacja\\symulator_lokalny.py', (ROOT / 'Symulator lokalny.bat').read_text(encoding='utf-8'))
 
 
 if __name__ == '__main__':

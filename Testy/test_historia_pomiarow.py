@@ -4,8 +4,10 @@ from pathlib import Path
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
 
 from historia_pomiarow import MeasurementHistoryManager, ReportsManager, device_folder
+import report_settings
 from Raporty.Konfiguracja.pracownik_telemetrii import IncidentTelemetryWorker
 from Raporty.Konfiguracja.telemetria_incydentow import IncidentTelemetryManager
 
@@ -15,6 +17,9 @@ class HistoryTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
+        patcher = patch.object(report_settings, 'SETTINGS', self.root / 'ustawienia' / 'raporty.json')
+        patcher.start()
+        self.addCleanup(patcher.stop)
         self.manager = MeasurementHistoryManager(self.root, monotonic=lambda: 1000)
         self.when = datetime(2026, 12, 1, 12, 0, tzinfo=timezone.utc)
 
@@ -55,6 +60,31 @@ class HistoryTests(unittest.TestCase):
         files, rows = self.read_rows('Turbina WT-01')
         self.assertEqual(len(files), 3)
         self.assertEqual(sorted(row[0]['zrodlo_id'] for row in rows), ['source-a', 'source-a', 'source-b'])
+
+    def test_interval_setting_persists_and_changes_rotation_while_running(self):
+        record = {'device_id': 'wt_01_node', 'metrics': {'power': 1}}
+        self.ingest(0, [record])
+        self.ingest(10, [record])
+        self.assertEqual(report_settings.save_interval('30'), 30)
+        self.ingest(11, [record])
+        self.ingest(40, [record])
+        self.ingest(41, [record])
+        files, batches = self.read_rows('Turbina WT-01')
+        self.assertEqual([len(batch) for batch in batches], [2, 2, 1])
+        self.assertEqual(len(files), 3)
+        restarted = MeasurementHistoryManager(self.root, monotonic=lambda: 2000)
+        self.assertEqual(restarted.interval, 30)
+        report_settings.SETTINGS.write_text('{bad json', encoding='utf-8')
+        self.ingest(42, [record])
+        self.assertEqual(self.manager.interval, 30)
+        self.assertEqual(len(self.read_rows('Turbina WT-01')[0]), 3)
+
+    def test_invalid_intervals_do_not_overwrite_configuration(self):
+        report_settings.save_interval(60)
+        for value in ('0', '-1', '1.5', '86401', '', True):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                report_settings.save_interval(value)
+            self.assertEqual(report_settings.load_interval(), 60)
 
     def test_unknown_device_ids_are_safe_and_distinct(self):
         identifiers = ['../CON', 'CON', 'a/b', 'a\\b', 'żółć']

@@ -11,9 +11,10 @@ from project_paths import prepare_imports
 prepare_imports()
 
 import ui_theme as theme
-from lokalny_model import DEFAULT, SCENARIOS, DEVICES, available_scenarios, LocalTelemetryModel, load_config, save_config
+from lokalny_model import SCENARIOS, DEVICES, available_scenarios, LocalTelemetryModel, load_config, save_config, reset_config
 from local_identity import SERVICE_ID, is_local_simulator
 from local_tls import server_context
+from devices import DEVICE_ORDER
 
 
 class LocalHTTPServer(ThreadingHTTPServer):
@@ -87,17 +88,23 @@ class ScenarioTile(tk.Frame):
     }
 
     def __init__(self, master, key, on_select, *, description=None):
-        super().__init__(master, highlightthickness=2, takefocus=True, padx=8, pady=4, cursor='hand2')
+        super().__init__(master, highlightthickness=1, takefocus=True, padx=4, pady=2, cursor='hand2')
         self.key = key
         self.on_select = on_select
         self.enabled = True
         self.selected = False
         title, default_description = self.LABELS[key]
         self.description_text = description or default_description
-        self.title = tk.Label(self, text=title, font=('Segoe UI', 9, 'bold'), anchor='w', justify='left')
+        self.title = tk.Label(self, text=title, font=('Segoe UI', 8, 'bold'), anchor='w', justify='left', padx=0, pady=0)
         self.title.pack(fill='x')
-        self.description = tk.Label(self, text=self.description_text, font=('Segoe UI', 8), anchor='w')
+        self.description = tk.Label(self, text=self.description_text, font=('Segoe UI', 7), anchor='w', justify='left', padx=0, pady=0)
         self.description.pack(fill='x')
+        def resize_text(event):
+            wraplength = max(25, event.width - 6)
+            if str(event.widget.cget('wraplength')) != str(wraplength):
+                event.widget.configure(wraplength=wraplength)
+        self.title.bind('<Configure>', resize_text)
+        self.description.bind('<Configure>', resize_text)
         for widget in (self, self.title, self.description):
             widget.bind('<Button-1>', self._click)
         self.bind('<Return>', self._click)
@@ -130,21 +137,21 @@ class DeviceScenarioCard(tk.Frame):
     """Kafelek urządzenia zawierający wybór jego scenariuszy."""
     def __init__(self, master, device_id, on_scenario):
         super().__init__(master, background=theme.SURFACE, highlightthickness=2,
-                         highlightbackground=theme.BORDER, padx=10, pady=9)
+                         highlightbackground=theme.BORDER, padx=6, pady=5)
         self.device_id = device_id
         self.header = tk.Label(self, text=DEVICES[device_id], bg=theme.SURFACE, fg=theme.INK,
-                               font=('Segoe UI', 11, 'bold'), anchor='w')
+                               font=('Segoe UI', 10, 'bold'), anchor='w')
         self.header.pack(fill='x')
         self.status = tk.StringVar(master=self, value='Oczekiwanie na konfigurację')
         self.status_label = tk.Label(self, textvariable=self.status, bg=theme.SURFACE, fg=theme.MUTED,
-                                     font=('Segoe UI', 9), anchor='w')
-        self.status_label.pack(fill='x', pady=(3, 8))
+                                     font=('Segoe UI', 8), anchor='w')
+        self.status_label.pack(fill='x', pady=(2, 4))
         choices = tk.Frame(self, bg=theme.SURFACE)
         choices.pack(fill='both', expand=True)
-        choices.columnconfigure((0, 1), weight=1, uniform='scenariocolumn')
+        choices.columnconfigure((0, 1, 2), weight=1, uniform='scenariocolumn')
         self.scenario_tiles = {}
         available = available_scenarios(device_id)
-        for row in range((len(available) + 1) // 2):
+        for row in range((len(available) + 2) // 3):
             choices.rowconfigure(row, weight=1, uniform='scenarios')
         for index, key in enumerate(available):
             station_descriptions = {'telemetry_replay': 'Stare dane stacji', 'telemetry_spoof': 'Zaniżona moc',
@@ -152,11 +159,12 @@ class DeviceScenarioCard(tk.Frame):
             description = station_descriptions.get(key) if device_id == 'substation_gw' else None
             tile = ScenarioTile(choices, key, lambda choice, device=device_id: on_scenario(choice, device),
                                 description=description)
-            tile.grid(row=index // 2, column=index % 2, sticky='nsew', padx=2, pady=2)
+            tile.grid(row=index // 3, column=index % 3, sticky='nsew', padx=2, pady=2)
             self.scenario_tiles[key] = tile
     def render_active(self, config):
-        if config['device_id'] == self.device_id:
-            self.status.set('Aktywny: ' + ScenarioTile.LABELS[config['scenario']][0].replace('\n', ' '))
+        active = config['scenarios'].get(self.device_id, 'normal')
+        if active != 'normal':
+            self.status.set('Aktywny: ' + ScenarioTile.LABELS[active][0].replace('\n', ' '))
             self.status_label.configure(fg=theme.ACCENT_DARK)
         else:
             self.status.set('Praca normalna')
@@ -180,22 +188,36 @@ class LocalSimulatorApp(tk.Tk):
         ttk.Label(header, text='Generator telemetrii', style='Brand.TLabel').pack(anchor='w')
         body = ttk.Frame(self, padding=(20, 10, 20, 12))
         body.pack(fill='both', expand=True)
-        ttk.Label(body, text='Kliknij scenariusz w kafelku urządzenia, aby go uruchomić. Jednocześnie działa jeden scenariusz.',
+        ttk.Label(body, text='Kliknij scenariusz urządzenia. Każde urządzenie może działać niezależnie.',
                   style='Muted.TLabel', wraplength=1000).pack(anchor='w', pady=(0, 4))
         self.server_status = tk.StringVar(master=self, value='Uruchamianie serwera…')
         ttk.Label(body, textvariable=self.server_status, style='Muted.TLabel', wraplength=1000).pack(anchor='w')
         tiles_heading = ttk.Frame(body)
         tiles_heading.pack(fill='x', pady=(0, 3))
         ttk.Label(tiles_heading, text='Urządzenia', style='Metric.TLabel').pack(side='left')
-        tiles = ttk.Frame(body)
-        tiles.pack(fill='both', expand=True, pady=(0, 8))
+        tiles_container = ttk.Frame(body)
+        tiles_container.pack(fill='both', expand=True, pady=(0, 8))
+        self.device_canvas = tk.Canvas(tiles_container, highlightthickness=0, background=theme.BACKGROUND)
+        scrollbar = ttk.Scrollbar(tiles_container, orient='vertical', command=self.device_canvas.yview)
+        scrollbar.pack(side='right', fill='y')
+        self.device_canvas.configure(yscrollcommand=scrollbar.set)
+        self.device_canvas.pack(side='left', fill='both', expand=True)
+        tiles = ttk.Frame(self.device_canvas)
+        window = self.device_canvas.create_window((0, 0), window=tiles, anchor='nw')
         tiles.columnconfigure((0, 1, 2), weight=1, uniform='device')
-        tiles.rowconfigure(0, weight=1)
+        tiles.bind('<Configure>', lambda _event: self.device_canvas.configure(scrollregion=self.device_canvas.bbox('all')))
+        self.device_canvas.bind('<Configure>', lambda event: self.device_canvas.itemconfigure(window, width=event.width))
         self.device_tiles = {}
-        for column, device_id in enumerate(DEVICES):
+        for index, device_id in enumerate(DEVICE_ORDER):
             tile = DeviceScenarioCard(tiles, device_id, self.select_scenario)
-            tile.grid(row=0, column=column, sticky='nsew', padx=(0 if column == 0 else 4, 0 if column == 2 else 4))
+            tile.grid(row=index // 3, column=index % 3, sticky='nsew', padx=4, pady=4)
             self.device_tiles[device_id] = tile
+        def bind_scroll(widget):
+            for event in ('<MouseWheel>', '<Button-4>', '<Button-5>'):
+                widget.bind(event, self._scroll_devices, add='+')
+            for child in widget.winfo_children():
+                bind_scroll(child)
+        bind_scroll(self.device_canvas)
         self.current = tk.StringVar(master=self)
         ttk.Label(body, textvariable=self.current, wraplength=1000).pack(anchor='w', pady=(0, 4))
         controls = ttk.Frame(body)
@@ -205,6 +227,11 @@ class LocalSimulatorApp(tk.Tk):
         self.protocol('WM_DELETE_WINDOW', self.close)
         self.start_server()
         self.refresh_status()
+
+    def _scroll_devices(self, event):
+        steps = -1 if event.num == 4 or event.delta > 0 else 1
+        self.device_canvas.yview_scroll(steps, 'units')
+        return 'break'
 
     def select_scenario(self, scenario, device):
         try:
@@ -218,10 +245,11 @@ class LocalSimulatorApp(tk.Tk):
     def refresh_current(self):
         try:
             config = load_config()
-            self.current.set('Aktywny: ' + SCENARIOS[config['scenario']] + ' • ' + DEVICES[config['device_id']])
+            count = len(config['scenarios'])
+            self.current.set(f'Urządzenia z aktywnym scenariuszem: {count}')
             for device_id, card in self.device_tiles.items():
                 card.render_active(config)
-                active = config['scenario'] if config['device_id'] == device_id else 'normal'
+                active = config['scenarios'].get(device_id, 'normal')
                 for key, tile in card.scenario_tiles.items():
                     tile.render(selected=key == active, enabled=True)
         except ValueError as exc:
@@ -242,7 +270,7 @@ class LocalSimulatorApp(tk.Tk):
             model = LocalTelemetryModel()
             server = LocalHTTPServer(('127.0.0.1', 8765), model)
             if not self._session_started:
-                save_config('normal', DEFAULT['device_id'])
+                reset_config()
         except (OSError, ValueError, RuntimeError) as exc:
             if server is not None:
                 server.server_close()
