@@ -234,6 +234,27 @@ class HybridModelEndToEndTests(unittest.TestCase):
         self.assertTrue(rec['is_anomaly'])
         self.assertTrue(rec['ml_analysis']['iforest_anomaly'])
 
+    def test_new_substation_peer_attempt_parameter_detects_cyberattack(self):
+        self.analyzer.reset_state()
+        clock = [25.0]
+        base_time = datetime(2026, 12, 3, 12, 0, 0, tzinfo=timezone.utc)
+        sim = LocalTelemetryModel(
+            clock=lambda: clock[0],
+            utcnow=lambda: base_time + timedelta(seconds=clock[0]),
+        )
+        sim.started = 0.0
+        result = None
+        for step, attempts in enumerate((90, 110, 125)):
+            clock[0] = 25.0 + step
+            payload = sim.snapshot({'scenario': 'normal', 'device_id': 'substation_gw'})
+            station = next(item for item in payload['data'] if item['device_id'] == 'substation_gw')
+            station['metrics']['peer_connection_attempts_min'] = attempts
+            result = self.analyzer.analyze_payload(payload)
+
+        station = next(item for item in result['data'] if item['device_id'] == 'substation_gw')
+        self.assertEqual(station['ml_analysis']['predicted_class'], 'cyberattack')
+        self.assertTrue(station['ml_analysis']['is_anomaly'])
+
     def test_preserves_external_api_flag_while_providing_ml_comparison(self):
         self.analyzer.reset_state()
         payload = {
@@ -312,10 +333,10 @@ class MLGuiIntegrationTests(unittest.TestCase):
                     window.update_idletasks()
 
                 try:
-                    # Panele są ukryte, ale analiza nadal przetwarza dane.
+                    # Zakładka MQTT pozostaje ukryta; raport ML jest widoczny.
                     tab_states = {window.notebook.tab(tab, 'text'): window.notebook.tab(tab, 'state')
                                   for tab in window.notebook.tabs()}
-                    self.assertEqual(tab_states['Analiza ML'], 'hidden')
+                    self.assertEqual(tab_states['Analiza ML'], 'normal')
                     self.assertEqual(tab_states['Połączenie MQTT'], 'hidden')
                     self.assertEqual(tab_states['Telemetria API'], 'normal')
 
@@ -326,10 +347,32 @@ class MLGuiIntegrationTests(unittest.TestCase):
                     push('gearbox_overheat', 'wt_01_node')
                     self.assertEqual(window.device_cards['wt_01_node'].device_status.get(), 'ANOMALIA')
                     self.assertIn('Przegrzanie przekładni', window.device_cards['wt_01_node'].ml_summary.get())
+                    self.assertIn('ALERT AWARIA', window.api_anomaly_summary.get())
                     self.assertIn('Przegrzanie przekładni', window.api_anomaly_summary.get())
+                    self.assertIn('[Turbiny]', window.ml_panel.metrics_text.get('1.0', 'end'))
+                    self.assertIn('16 cech', window.ml_panel.metrics_text.get('1.0', 'end'))
+                    self.assertIn('próg RF=0.45', window.ml_panel.metrics_text.get('1.0', 'end'))
+                    self.assertTrue(any('AWARIA ML' in window.ml_panel.pred_tree.item(item, 'values')
+                                        for item in window.ml_panel.pred_tree.get_children()))
                     self.assertTrue(any(call.args[2] == 'wt_01_node' and call.args[3] == 'poczatek'
                                         for call in logger.call_args_list))
                     self.assertEqual(len(window.ml_panel.pred_tree.get_children()), 9)
+
+                    window.update_api_anomaly_summary([{
+                        'device_id': 'substation_gw',
+                        'device_name': 'Stacja transformatorowa',
+                        'is_anomaly': False,
+                        'ml_analysis': {
+                            'is_anomaly': True,
+                            'predicted_class': 'cyberattack',
+                            'predicted_label': 'Podejrzenie cyberataku (połączenia peer)',
+                            'anomaly_score': 0.99,
+                            'applied_to_record': False,
+                        },
+                    }])
+                    self.assertIn('ALERT ATAK', window.api_anomaly_summary.get())
+                    self.assertIn('porównanie ML; flaga API zachowana', window.api_anomaly_summary.get())
+                    self.assertIn('Anomalie API: brak anomalii', window.api_anomaly_summary.get())
 
                     push('normal')
                     self.assertEqual(window.device_cards['wt_01_node'].device_status.get(), 'BEZ ANOMALII')
