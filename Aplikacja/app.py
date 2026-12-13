@@ -18,6 +18,7 @@ from historia_pomiarow import MeasurementHistoryManager, ReportsManager
 from api_charts import TelemetryChart
 from devices import DEVICE_ORDER, DEVICES, TURBINE_NUMBERS, device_sort_key
 from json_panel import JsonPanel
+from report_history_panel import ReportHistoryPanel
 from telemetry_tiles import DeviceCard, device_title
 from ml_detector import HybridTelemetryAnalyzer
 from ml_features import scenario_alert_type
@@ -139,6 +140,8 @@ class EcoWindApp(tk.Tk):
             on_reset_buffer=self.reset_ml_buffer,
         )
         self.notebook.add(api_page, text='Telemetria API')
+        self.report_history_panel = ReportHistoryPanel(self.notebook)
+        self.notebook.add(self.report_history_panel, text='Historia raportów')
         self.notebook.add(self.json_panel, text='JSON')
         self.notebook.add(mqtt_page, text='Połączenie MQTT')
         self.notebook.add(self.ml_panel, text='Analiza ML')
