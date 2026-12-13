@@ -173,6 +173,8 @@ class AutoSimulatorTests(unittest.TestCase):
             window = EcoWindApp(broker=broker, local_simulator=self.manager, ml_enabled=False)
             window.withdraw()
             try:
+                self.assertIn(str(window.report_history_panel), window.notebook.tabs())
+                self.assertEqual(window.notebook.tab(window.report_history_panel, 'text'), 'Historia raportów')
                 self.assertTrue(wait_for(lambda: len(window.api_current_ids) == len(local.DEVICES), 15, window.update), window.api_status.get())
                 self.assertIn('SYMULACJA', window.api_status.get())
                 self.assertTrue(wait_for(lambda: sum(len(v) for v in window.api_charts.history.samples.values()) >= 6,
