@@ -206,6 +206,7 @@ class HybridTelemetryAnalyzer:
                         'feature_names': list(model.feature_names),
                         'classes': list(model.random_forest.classes),
                         'rf_trees': len(model.random_forest.trees),
+                        'rf_threshold': model.rf_threshold,
                         'if_trees': len(model.isolation_forest.trees),
                         'if_threshold': model.isolation_forest.threshold,
                         'feature_importances': list(model.random_forest.feature_importances),

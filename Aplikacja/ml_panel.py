@@ -2,7 +2,13 @@
 import tkinter as tk
 from tkinter import ttk
 
-from ml_features import FAMILY_SUBSTATION, FAMILY_TURBINE, FEATURE_LABELS_PL
+from ml_features import (
+    FAMILY_SUBSTATION,
+    FAMILY_TURBINE,
+    FEATURE_LABELS_PL,
+    scenario_alert_type,
+    scenario_label,
+)
 from telemetry_tiles import device_title
 
 
@@ -62,7 +68,7 @@ class MLAnalysisPanel(ttk.Frame):
         self.pred_tree = ttk.Treeview(live_box, columns=columns, show='headings', height=4)
         headings = (
             ('device', 'Urządzenie', 190, 'w'),
-            ('status', 'Stan ML', 110, 'center'),
+            ('status', 'Alert ML', 110, 'center'),
             ('label', 'Rozpoznany scenariusz', 235, 'w'),
             ('score', 'Wynik ML', 85, 'center'),
             ('rf', 'Pewność RF', 95, 'center'),
@@ -75,6 +81,8 @@ class MLAnalysisPanel(ttk.Frame):
             self.pred_tree.column(col, width=width, minwidth=70, anchor=anchor)
         self.pred_tree.tag_configure('normal', foreground='#23663b')
         self.pred_tree.tag_configure('anomaly', background='#fdecec', foreground='#a32424')
+        self.pred_tree.tag_configure('failure', background='#fdecec', foreground='#a32424')
+        self.pred_tree.tag_configure('attack', background='#fff4e5', foreground='#9a4a00')
         self.pred_tree.tag_configure('ood', background='#fff4e5', foreground='#9a4a00')
         self.pred_tree.pack(fill='x', expand=True)
 
@@ -86,15 +94,20 @@ class MLAnalysisPanel(ttk.Frame):
 
         left = ttk.Frame(bottom, style='Surface.TFrame', padding=(12, 9, 12, 10))
         left.grid(row=0, column=0, sticky='nsew', padx=(0, 5))
-        ttk.Label(left, text='Metryki walidacji modelu (train / test)', style='SurfaceTitle.TLabel').pack(anchor='w')
-        ttk.Label(left, text='Walidacja na wydzielonych epizodach czasowych + test nieznanych anomalii OOD',
+        ttk.Label(left, text='Raport walidacji modelu (train / test)', style='SurfaceTitle.TLabel').pack(anchor='w')
+        ttk.Label(left, text='Metryki dla znanych scenariuszy i test nieznanych anomalii OOD',
                   style='SurfaceMuted.TLabel').pack(anchor='w', pady=(0, 6))
+        metrics_frame = ttk.Frame(left)
+        metrics_frame.pack(fill='both', expand=True)
         self.metrics_text = tk.Text(
-            left, height=12, wrap='word', state='disabled',
+            metrics_frame, height=12, wrap='word', state='disabled',
             background='#f7fbfb', foreground='#172f39', relief='flat', borderwidth=0,
             padx=10, pady=8, font=('Consolas', 9),
         )
-        self.metrics_text.pack(fill='both', expand=True)
+        metrics_scrollbar = ttk.Scrollbar(metrics_frame, orient='vertical', command=self.metrics_text.yview)
+        self.metrics_text.configure(yscrollcommand=metrics_scrollbar.set)
+        self.metrics_text.pack(side='left', fill='both', expand=True)
+        metrics_scrollbar.pack(side='right', fill='y')
 
         right = ttk.Frame(bottom, style='Surface.TFrame', padding=(12, 9, 12, 10))
         right.grid(row=0, column=1, sticky='nsew', padx=(5, 0))
@@ -113,6 +126,7 @@ class MLAnalysisPanel(ttk.Frame):
         widget.configure(state='normal')
         widget.delete('1.0', 'end')
         widget.insert('1.0', content)
+        widget.yview_moveto(0)
         widget.configure(state='disabled')
 
     def set_training_state(self, running, message=''):
@@ -143,8 +157,16 @@ class MLAnalysisPanel(ttk.Frame):
         for device_id, pred in sorted(predictions.items()):
             title = device_title(device_id, {'device_name': pred.get('device_name', device_id)})
             is_anom = pred.get('is_anomaly', False)
-            status_label = 'ANOMALIA' if is_anom else 'BEZ ANOMALII'
-            if pred.get('detector') == 'isolation_forest' and is_anom:
+            alert_type = scenario_alert_type(pred.get('predicted_class'))
+            if is_anom:
+                status_label = f'{alert_type} ML' if alert_type else 'ANOMALIA'
+            else:
+                status_label = 'BEZ ANOMALII'
+            if is_anom and alert_type == 'ATAK':
+                tag = 'attack'
+            elif is_anom and alert_type == 'AWARIA':
+                tag = 'failure'
+            elif pred.get('detector') == 'isolation_forest' and is_anom:
                 tag = 'ood'
             else:
                 tag = 'anomaly' if is_anom else 'normal'
@@ -186,6 +208,15 @@ class MLAnalysisPanel(ttk.Frame):
                 f"  Drzewa: RF={info.get('rf_trees', 0)}, IF={info.get('if_trees', 0)}  |  "
                 f"Próbki train/test: {fmeta.get('train_samples', 0)} / {fmeta.get('test_samples', 0)}"
             )
+            metrics_lines.append(
+                f"  Parametry: {len(info.get('feature_names', []))} cech, "
+                f"próg RF={info.get('rf_threshold', 0.0):.2f}, "
+                f"próg IF={info.get('if_threshold', 0.0):.4f}"
+            )
+            sources = fmeta.get('data_sources', {})
+            if sources:
+                source_summary = ', '.join(f'{name}: {count}' for name, count in sorted(sources.items()))
+                metrics_lines.append(f'  Źródła danych: {source_summary}')
             if cls_m:
                 metrics_lines.append(
                     f"  Klasyfikacja wieloklasowa: Accuracy={cls_m.get('accuracy', 0.0):.2%}, "
@@ -197,6 +228,16 @@ class MLAnalysisPanel(ttk.Frame):
                     f"Recall={bin_m.get('recall', 0.0):.2%}, F1={bin_m.get('f1', 0.0):.2%}, "
                     f"FPR={bin_m.get('fpr', 0.0):.2%}"
                 )
+                for class_name, stats in cls_m.get('per_class', {}).items():
+                    if not stats.get('support', 0):
+                        continue
+                    metrics_lines.append(
+                        f"    {scenario_label(class_name)}: "
+                        f"P={stats.get('precision', 0.0):.2%}, "
+                        f"R={stats.get('recall', 0.0):.2%}, "
+                        f"F1={stats.get('f1', 0.0):.2%} "
+                        f"(n={stats['support']})"
+                    )
             if if_m:
                 metrics_lines.append(
                     f"  Isolation Forest (OOD): próg={if_m.get('threshold', 0.0):.4f}, "
@@ -217,7 +258,10 @@ class MLAnalysisPanel(ttk.Frame):
         else:
             for item in recent[:12]:
                 stamp = str(item.get('time', ''))[11:19]
-                mark = 'ANOMALIA' if item.get('is_anomaly') else 'NORMALNA'
+                if item.get('is_anomaly'):
+                    mark = scenario_alert_type(item.get('predicted_class')) or 'ANOMALIA'
+                else:
+                    mark = 'NORMALNA'
                 detail_lines.append(
                     f"  [{stamp} UTC] {item.get('device_id')} -> {mark}: "
                     f"{item.get('predicted_label')} (wynik {item.get('anomaly_score', 0.0):.2f})"

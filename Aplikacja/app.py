@@ -20,6 +20,7 @@ from devices import DEVICE_ORDER, DEVICES, TURBINE_NUMBERS, device_sort_key
 from json_panel import JsonPanel
 from telemetry_tiles import DeviceCard, device_title
 from ml_detector import HybridTelemetryAnalyzer
+from ml_features import scenario_alert_type
 from ml_panel import MLAnalysisPanel
 from train_ml import train_and_save_model
 import ui_theme as theme
@@ -112,7 +113,7 @@ class EcoWindApp(tk.Tk):
         ttk.Label(title_row, text='API  /  MQTT  /  SCENARIUSZ 7', style='HeaderMuted.TLabel').pack(side='right', anchor='s')
         status_row = ttk.Frame(self, padding=(24, 4, 24, 0))
         status_row.pack(fill='x')
-        self.api_anomaly_summary = tk.StringVar(value='Anomalie API: oczekiwanie na dane.')
+        self.api_anomaly_summary = tk.StringVar(value='Alerty i anomalie: oczekiwanie na dane.')
         self.api_anomaly_label = ttk.Label(status_row, textvariable=self.api_anomaly_summary,
                                            foreground='#775500', wraplength=1250)
         self.api_anomaly_label.pack(anchor='w')
@@ -141,9 +142,8 @@ class EcoWindApp(tk.Tk):
         self.notebook.add(self.json_panel, text='JSON')
         self.notebook.add(mqtt_page, text='Połączenie MQTT')
         self.notebook.add(self.ml_panel, text='Analiza ML')
-        # Panele pozostają aktywne, ale nie są widoczne na pasku zakładek.
+        # Panel MQTT pozostaje aktywny, ale nie jest widoczny na pasku zakładek.
         self.notebook.hide(mqtt_page)
-        self.notebook.hide(self.ml_panel)
         self._api_page(api_page)
         for record in self.api_records.values():
             self.api_charts.register_device(record['device_id'], device_title(record['device_id'], record))
@@ -448,6 +448,39 @@ class EcoWindApp(tk.Tk):
             self.telemetry_status.set('Błąd zapisu raportu telemetrycznego — raport może być niepełny. '
                                       + str(self.telemetry_error))
 
+    @staticmethod
+    def _format_ml_alerts(records):
+        alerts = {}
+        for record in records:
+            if not isinstance(record, dict):
+                continue
+            prediction = record.get('ml_analysis')
+            if not isinstance(prediction, dict) or prediction.get('is_anomaly') is not True:
+                continue
+            alert_type = scenario_alert_type(prediction.get('predicted_class'))
+            if alert_type is None:
+                continue
+            device = str(record.get('device_name') or record.get('device_id') or 'Urządzenie')
+            label = str(prediction.get('predicted_label') or prediction.get('predicted_class') or 'Anomalia')
+            score = prediction.get('anomaly_score')
+            score_text = (f' (wynik ML {score:.2f})'
+                          if isinstance(score, (int, float)) and not isinstance(score, bool) else '')
+            comparison = (' — porównanie ML; flaga API zachowana'
+                          if prediction.get('applied_to_record') is False else '')
+            alerts.setdefault(alert_type, []).append(
+                f'{device} — {label}{score_text}{comparison}'
+            )
+
+        messages = []
+        for alert_type in ('AWARIA', 'ATAK', 'ANOMALIA OOD'):
+            items = alerts.get(alert_type, [])
+            if not items:
+                continue
+            shown = ', '.join(items[:3])
+            remainder = f' i {len(items) - 3} innych' if len(items) > 3 else ''
+            messages.append(f'ALERT {alert_type}: {shown}{remainder}.')
+        return '  |  '.join(messages)
+
     def update_api_anomaly_summary(self, records):
         """Podsumuj flagi poszczególnych urządzeń z ostatniej odpowiedzi."""
         if records is None:
@@ -508,6 +541,12 @@ class EcoWindApp(tk.Tk):
                 if last_active:
                     names = [str(item.get('device_name') or item['device_id']) for item in last_active[:3]]
                     message += f" Ostatnie zgłoszenia nieaktualne: {', '.join(names)}."
+        ml_enabled = getattr(self, 'ml_enabled', None)
+        if records is not None and ml_enabled is not None and ml_enabled.get():
+            ml_alerts = self._format_ml_alerts(records)
+            if ml_alerts:
+                message = f'{ml_alerts}  |  {message}'
+                color = '#a32424'
         self.api_anomaly_summary.set(message)
         self.api_anomaly_label.configure(foreground=color)
 

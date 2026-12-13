@@ -122,9 +122,28 @@ SCENARIO_LABELS_PL = {
     'unknown_anomaly': 'Nieznana anomalia (detektor OOD)',
 }
 
+SCENARIO_ALERT_TYPES_PL = {
+    'gearbox_overheat': 'AWARIA',
+    'gearbox_resonance': 'AWARIA',
+    'generator_overheat': 'AWARIA',
+    'pitch_fault': 'AWARIA',
+    'grid_disconnect': 'AWARIA',
+    'failure': 'AWARIA',
+    'communication_failure': 'AWARIA',
+    'cyberattack': 'ATAK',
+    'telemetry_replay': 'ATAK',
+    'telemetry_spoof': 'ATAK',
+    'telemetry_drop': 'ATAK',
+    'unknown_anomaly': 'ANOMALIA OOD',
+}
+
 
 def scenario_label(code):
     return SCENARIO_LABELS_PL.get(code, str(code))
+
+
+def scenario_alert_type(code):
+    return SCENARIO_ALERT_TYPES_PL.get(code) if isinstance(code, str) else None
 
 
 def _num(metrics, key, default=None):
